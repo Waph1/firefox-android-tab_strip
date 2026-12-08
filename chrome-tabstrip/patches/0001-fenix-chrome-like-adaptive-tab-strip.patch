@@ -1,5 +1,5 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index f18cbc660d6b..c11e2751dd64 100644
+index 7da500bd..0e63b5ba 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 @@ -116,6 +116,7 @@ import org.mozilla.fenix.browser.BrowserFragmentDirections
@@ -10,7 +10,7 @@ index f18cbc660d6b..c11e2751dd64 100644
  import org.mozilla.fenix.components.DefaultHomepageAsANewTabPreferenceRepository
  import org.mozilla.fenix.components.DefaultShortcutManagerCompatWrapper
  import org.mozilla.fenix.components.accounts.FenixFxAEntryPoint
-@@ -190,6 +191,7 @@ import org.mozilla.fenix.perf.StartupPathProvider
+@@ -193,6 +194,7 @@ import org.mozilla.fenix.perf.StartupPathProvider
  import org.mozilla.fenix.perf.StartupTimeline
  import org.mozilla.fenix.perf.StartupTypeTelemetry
  import org.mozilla.fenix.privacyreport.PrivacyReportNotificationScheduler
@@ -18,7 +18,7 @@ index f18cbc660d6b..c11e2751dd64 100644
  import org.mozilla.fenix.session.PrivateNotificationService
  import org.mozilla.fenix.settings.SupportUtils
  import org.mozilla.fenix.shortcut.NewTabShortcutIntentProcessor.Companion.ACTION_OPEN_PRIVATE_TAB
-@@ -491,6 +493,9 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -507,6 +509,9 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
              browsingModeManager = createBrowsingModeManager(intent)
              setupTheme()
  
@@ -28,7 +28,7 @@ index f18cbc660d6b..c11e2751dd64 100644
              super.onCreate(savedInstanceState)
          }
  
-@@ -499,6 +504,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -515,6 +520,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          // the `setContent` starts attaching fragments.
          EdgeToEdgeFragmentLifecycleCallbacks.register(supportFragmentManager, window)
  
@@ -40,7 +40,7 @@ index f18cbc660d6b..c11e2751dd64 100644
          // Checks if Activity is currently in PiP mode if launched from external intents, then exits it
          checkAndExitPiP()
  
-@@ -1034,6 +1044,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1051,6 +1061,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      final override fun onConfigurationChanged(newConfig: Configuration) {
@@ -52,7 +52,7 @@ index f18cbc660d6b..c11e2751dd64 100644
          super.onConfigurationChanged(newConfig)
  
          // Diagnostic breadcrumb for "Display already aquired" crash:
-@@ -1043,6 +1058,18 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1060,6 +1075,18 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          components.appStore.dispatch(
              AppAction.OrientationChange(orientation = OrientationMode.fromInteger(newConfig.orientation))
          )
@@ -73,7 +73,7 @@ index f18cbc660d6b..c11e2751dd64 100644
      final override fun recreate() {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
 new file mode 100644
-index 000000000000..5e2b6a447461
+index 00000000..5e2b6a44
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
 @@ -0,0 +1,211 @@
@@ -290,7 +290,7 @@ index 000000000000..5e2b6a447461
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepository.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepository.kt
 new file mode 100644
-index 000000000000..6b48260d6cc8
+index 00000000..6b48260d
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepository.kt
 @@ -0,0 +1,89 @@
@@ -385,7 +385,7 @@ index 000000000000..6b48260d6cc8
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
 new file mode 100644
-index 000000000000..e4b7639c80ba
+index 00000000..e4b7639c
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
 @@ -0,0 +1,114 @@
@@ -505,7 +505,7 @@ index 000000000000..e4b7639c80ba
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 new file mode 100644
-index 000000000000..63262feabe88
+index 00000000..63262fea
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 @@ -0,0 +1,724 @@
@@ -1234,7 +1234,7 @@ index 000000000000..63262feabe88
 +            drawRect(brush = brush, blendMode = BlendMode.DstIn)
 +        }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
-index 71907d12aeb8..22c53525544b 100644
+index 71907d12..22c53525 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 @@ -181,8 +181,9 @@ fun TabStrip(
@@ -1249,7 +1249,7 @@ index 71907d12aeb8..22c53525544b 100644
              colors = tabStripColors,
              onAddTabClick = createAddTabClickHandler(onAddTabClick),
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
-index b57f3a1f2250..c92339911e03 100644
+index b57f3a1f..c9233991 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
 @@ -48,6 +48,7 @@ data class TabStripState(
@@ -1276,10 +1276,10 @@ index b57f3a1f2250..c92339911e03 100644
      )
  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
-index f41f6dcd029d..4cc59c00becb 100644
+index 6d425f1a..c0c2f37a 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
-@@ -116,8 +116,8 @@ import org.mozilla.fenix.Config
+@@ -118,8 +118,8 @@ import org.mozilla.fenix.Config
  import org.mozilla.fenix.IntentReceiverActivity
  import org.mozilla.fenix.R
  import org.mozilla.fenix.ReleaseChannel
@@ -1290,7 +1290,7 @@ index f41f6dcd029d..4cc59c00becb 100644
  import org.mozilla.fenix.components.search.ApplicationSearchMiddleware
  import org.mozilla.fenix.components.search.SearchMigration
  import org.mozilla.fenix.components.search.SearchWidgetMiddleware
-@@ -150,6 +150,7 @@ import org.mozilla.fenix.telemetry.TelemetryMiddleware
+@@ -155,6 +155,7 @@ import org.mozilla.fenix.telemetry.TelemetryMiddleware
  import org.mozilla.fenix.translations.TranslationsEnabledSettings
  import org.mozilla.fenix.utils.Settings.DeleteDownloadBehavior
  import org.mozilla.fenix.utils.getUndoDelay
@@ -1298,7 +1298,7 @@ index f41f6dcd029d..4cc59c00becb 100644
  import org.mozilla.geckoview.GeckoRuntime
  
  internal val ADDITIONAL_BUNDLED_SEARCH_ENGINE_IDS = listOf("reddit", "youtube")
-@@ -394,7 +395,11 @@ class Core(
+@@ -400,7 +401,11 @@ class Core(
                  SaveToPDFMiddleware(context),
                  FxSuggestFactsMiddleware(),
                  FileUploadsDirCleanerMiddleware(fileUploadsDirCleaner),
@@ -1312,7 +1312,7 @@ index f41f6dcd029d..4cc59c00becb 100644
                  SearchWidgetMiddleware(context),
                  // We are disabling automatically initializing translations so that we can control when
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
-index c10c5ae40bb8..6de58c03833d 100644
+index c10c5ae4..6de58c03 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
 @@ -9,6 +9,7 @@ import android.view.View
@@ -1352,19 +1352,10 @@ index c10c5ae40bb8..6de58c03833d 100644
                                      }
                                      BrowserToolbar(
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
-index 42a5fc80dad6..fac3db5550b8 100644
+index a27e4cbf..f3df32ab 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
-@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineScope
- import kotlinx.coroutines.Dispatchers
- import kotlinx.coroutines.Job
- import kotlinx.coroutines.flow.Flow
-+import kotlinx.coroutines.flow.combine
-+import kotlinx.coroutines.flow.distinctUntilChanged
- import kotlinx.coroutines.flow.distinctUntilChangedBy
- import kotlinx.coroutines.flow.first
- import kotlinx.coroutines.launch
-@@ -105,6 +107,7 @@ import org.mozilla.fenix.browser.browsingmode.BrowsingModeManager
+@@ -111,6 +111,7 @@ import org.mozilla.fenix.browser.browsingmode.BrowsingModeManager
  import org.mozilla.fenix.browser.readermode.ReaderModeController
  import org.mozilla.fenix.browser.store.BrowserScreenAction
  import org.mozilla.fenix.browser.store.BrowserScreenStore
@@ -1372,7 +1363,7 @@ index 42a5fc80dad6..fac3db5550b8 100644
  import org.mozilla.fenix.components.AppStore
  import org.mozilla.fenix.components.NimbusComponents
  import org.mozilla.fenix.components.UseCases
-@@ -969,7 +972,10 @@ class BrowserToolbarMiddleware(
+@@ -991,7 +992,10 @@ class BrowserToolbarMiddleware(
  
      private fun observeOrientationChanges(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
          appStore.observeWhileActive {
@@ -1385,7 +1376,7 @@ index 42a5fc80dad6..fac3db5550b8 100644
                      updateStartBrowserActions(store)
                      updateEndBrowserActions(store)
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
-index e0a194db2d52..ad60dba1f01c 100644
+index ffb0b696..fed86520 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
 @@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
@@ -1405,7 +1396,7 @@ index e0a194db2d52..ad60dba1f01c 100644
  import org.mozilla.fenix.components.AppStore
  import org.mozilla.fenix.components.appstate.AppAction
  import org.mozilla.fenix.components.appstate.AppAction.SearchAction.SearchStarted
-@@ -580,7 +583,10 @@ class BrowserToolbarMiddleware(
+@@ -575,7 +578,10 @@ class BrowserToolbarMiddleware(
  
      private fun updateToolbarActionsBasedOnOrientation(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
          appStore.observeWhileActive {
@@ -1418,7 +1409,7 @@ index e0a194db2d52..ad60dba1f01c 100644
                      updateStartBrowserActions(store)
                      updateEndBrowserActions(store)
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
-index f5cd496dca08..93342ca6a3a2 100644
+index 99a74bff..5378a451 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
 @@ -48,6 +48,7 @@ import mozilla.components.lib.state.ext.observeAsComposableState
@@ -1451,7 +1442,7 @@ index f5cd496dca08..93342ca6a3a2 100644
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 new file mode 100644
-index 000000000000..878e7d62e3ec
+index 00000000..878e7d62
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 @@ -0,0 +1,431 @@
@@ -1887,10 +1878,10 @@ index 000000000000..878e7d62e3ec
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
-index bc3ea34d3c57..af8afb93cf30 100644
+index b1eec0ca..44a2c711 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
-@@ -332,11 +332,11 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
+@@ -341,11 +341,11 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
          val tabStripSwitch = requirePreference<SwitchPreferenceCompat>(R.string.pref_key_tab_strip_show)
          val context = requireContext()
  
@@ -1904,7 +1895,7 @@ index bc3ea34d3c57..af8afb93cf30 100644
              setupToolbarLayout()
              setupTabStripLocationCategory()
              updateToolbarShortcut()
-@@ -346,7 +346,8 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
+@@ -355,7 +355,8 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
  
      private fun setupTabStripLocationCategory() {
          val settings = requireComponents.settings
@@ -1915,7 +1906,7 @@ index bc3ea34d3c57..af8afb93cf30 100644
          requirePreference<PreferenceCategory>(R.string.pref_key_tab_strip_location).isVisible = isTabStripEnabled
          if (!isTabStripEnabled) return
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
-index 1a9f9ca087a5..53cfe207d67b 100644
+index 1a9f9ca0..53cfe207 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
 @@ -13,6 +13,7 @@ import android.view.View
@@ -1953,7 +1944,7 @@ index 1a9f9ca087a5..53cfe207d67b 100644
      }
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
-index e3e0ab6a6021..ecb5890d8b48 100644
+index e3e0ab6a..ecb5890d 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
 @@ -10,6 +10,9 @@ sealed class AboutItem {
@@ -1967,7 +1958,7 @@ index e3e0ab6a6021..ecb5890d8b48 100644
  
  enum class AboutItemType {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/sitepermissions/SiteSettingsFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/sitepermissions/SiteSettingsFragment.kt
-index f3db19efd635..6f90b3621130 100644
+index f3db19ef..6f90b362 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/sitepermissions/SiteSettingsFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/sitepermissions/SiteSettingsFragment.kt
 @@ -5,6 +5,7 @@
@@ -2009,10 +2000,10 @@ index f3db19efd635..6f90b3621130 100644
          super.onResume()
          showToolbar(getString(R.string.preferences_site_settings))
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-index 5630e496ee3c..fa6da27d5043 100644
+index 945e1ad3..c243b80a 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/utils/Settings.kt
-@@ -30,7 +30,6 @@ import mozilla.components.lib.crash.store.CrashReportOption
+@@ -31,7 +31,6 @@ import mozilla.components.lib.crash.store.CrashReportOption
  import mozilla.components.support.base.log.logger.Logger
  import mozilla.components.support.ktx.android.content.PreferencesHolder
  import mozilla.components.support.ktx.android.content.booleanPreference
@@ -2020,7 +2011,7 @@ index 5630e496ee3c..fa6da27d5043 100644
  import mozilla.components.support.ktx.android.content.floatPreference
  import mozilla.components.support.ktx.android.content.intPreference
  import mozilla.components.support.ktx.android.content.longPreference
-@@ -49,6 +48,7 @@ import org.mozilla.fenix.GleanMetrics.TopSites
+@@ -50,6 +49,7 @@ import org.mozilla.fenix.GleanMetrics.TopSites
  import org.mozilla.fenix.R
  import org.mozilla.fenix.autofill.address.RegionAddressFeatureGate
  import org.mozilla.fenix.browser.browsingmode.BrowsingMode
@@ -2028,7 +2019,7 @@ index 5630e496ee3c..fa6da27d5043 100644
  import org.mozilla.fenix.components.lens.CameraMode
  import org.mozilla.fenix.components.settings.counterPreference
  import org.mozilla.fenix.components.settings.featureFlagBooleanPreference
-@@ -2293,14 +2293,29 @@ class Settings(
+@@ -2301,14 +2301,29 @@ class Settings(
              default = { FxNimbus.features.searchOptimizationOption.value().showSportsCard },
          )
  
@@ -2062,7 +2053,7 @@ index 5630e496ee3c..fa6da27d5043 100644
      var isDynamicToolbarEnabled by
          booleanPreference(
              appContext.getPreferenceKey(R.string.pref_key_dynamic_toolbar),
-@@ -2341,16 +2356,6 @@ class Settings(
+@@ -2349,16 +2364,6 @@ class Settings(
              featureFlag = isAddressFeatureEnabled(appContext),
          )
  
@@ -2081,7 +2072,7 @@ index 5630e496ee3c..fa6da27d5043 100644
          val locale = LocaleManager.getCurrentLocale(context) ?: LocaleManager.getSystemDefault()
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/self_update_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/self_update_strings.xml
 new file mode 100644
-index 000000000000..a463002d58da
+index 00000000..a463002d
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/self_update_strings.xml
 @@ -0,0 +1,17 @@
@@ -2103,7 +2094,7 @@ index 000000000000..a463002d58da
 +    <string name="self_update_check_failed">Impossibile cercare aggiornamenti. Riprova più tardi.</string>
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/dimens.xml b/mobile/android/fenix/app/src/main/res/values/dimens.xml
-index 1da1d635d69b..5cb32529879d 100644
+index 1da1d635..5cb32529 100644
 --- a/mobile/android/fenix/app/src/main/res/values/dimens.xml
 +++ b/mobile/android/fenix/app/src/main/res/values/dimens.xml
 @@ -67,7 +67,7 @@
@@ -2117,7 +2108,7 @@ index 1da1d635d69b..5cb32529879d 100644
  
 diff --git a/mobile/android/fenix/app/src/main/res/values/self_update_strings.xml b/mobile/android/fenix/app/src/main/res/values/self_update_strings.xml
 new file mode 100644
-index 000000000000..fef279ff57d1
+index 00000000..fef279ff
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/self_update_strings.xml
 @@ -0,0 +1,31 @@
@@ -2154,7 +2145,7 @@ index 000000000000..fef279ff57d1
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 new file mode 100644
-index 000000000000..a5d51722b06f
+index 00000000..a5d51722
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 @@ -0,0 +1,381 @@
@@ -2541,7 +2532,7 @@ index 000000000000..a5d51722b06f
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepositoryTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepositoryTest.kt
 new file mode 100644
-index 000000000000..eb979e22f81d
+index 00000000..eb979e22
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeRepositoryTest.kt
 @@ -0,0 +1,77 @@
@@ -2624,7 +2615,7 @@ index 000000000000..eb979e22f81d
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
 new file mode 100644
-index 000000000000..904c2f522cdf
+index 00000000..904c2f52
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
 @@ -0,0 +1,95 @@
@@ -2725,7 +2716,7 @@ index 000000000000..904c2f522cdf
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripModeToggleTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripModeToggleTest.kt
 new file mode 100644
-index 000000000000..210e7b080a7e
+index 00000000..210e7b08
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripModeToggleTest.kt
 @@ -0,0 +1,67 @@
@@ -2797,7 +2788,7 @@ index 000000000000..210e7b080a7e
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/ext/BaseBrowserFragmentTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/ext/BaseBrowserFragmentTest.kt
-index da54ff39a1b9..1390377447ee 100644
+index da54ff39..13903774 100644
 --- a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/ext/BaseBrowserFragmentTest.kt
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/ext/BaseBrowserFragmentTest.kt
 @@ -175,7 +175,8 @@ class BaseBrowserFragmentTest {
@@ -2822,7 +2813,7 @@ index da54ff39a1b9..1390377447ee 100644
      @Test
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/selfupdate/SelfUpdaterTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/selfupdate/SelfUpdaterTest.kt
 new file mode 100644
-index 000000000000..0cc781145dfa
+index 00000000..0cc78114
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/selfupdate/SelfUpdaterTest.kt
 @@ -0,0 +1,108 @@
