@@ -1,5 +1,5 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
-index 81166bea9558..c4f90704d084 100644
+index 81166bea..c4f90704 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
 @@ -23,6 +23,7 @@ import org.mozilla.fenix.AppRequestInterceptor.Companion.ERROR_PAGE_ACTION_SCHEM
@@ -36,7 +36,7 @@ index 81166bea9558..c4f90704d084 100644
          val riskLevel = getRiskLevel(improvedErrorType)
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index c11e2751dd64..265e474ffa8e 100644
+index 0e63b5ba..1eb3b482 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 @@ -20,7 +20,9 @@ import android.text.format.DateUtils
@@ -49,7 +49,7 @@ index c11e2751dd64..265e474ffa8e 100644
  import android.view.MotionEvent
  import android.view.View
  import android.view.ViewConfiguration
-@@ -181,6 +183,7 @@ import org.mozilla.fenix.nimbus.FxNimbus
+@@ -184,6 +186,7 @@ import org.mozilla.fenix.nimbus.FxNimbus
  import org.mozilla.fenix.onboarding.ensureMarketingChannelExists
  import org.mozilla.fenix.onboarding.seedOnboardingCompletedTimestampForDebugIfNeeded
  import org.mozilla.fenix.pbmlock.DefaultPrivateBrowsingLockStorage
@@ -57,7 +57,7 @@ index c11e2751dd64..265e474ffa8e 100644
  import org.mozilla.fenix.pbmlock.PrivateBrowsingLockFeature
  import org.mozilla.fenix.perf.DefaultStartupPathProvider
  import org.mozilla.fenix.perf.MarkersActivityLifecycleCallbacks
-@@ -507,6 +510,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -523,6 +526,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          // Custom tabs never show the tab strip, nor look for updates.
          if (this !is ExternalAppBrowserActivity) {
              SelfUpdater(this).start()
@@ -65,7 +65,7 @@ index c11e2751dd64..265e474ffa8e 100644
          }
  
          // Checks if Activity is currently in PiP mode if launched from external intents, then exits it
-@@ -1372,6 +1376,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1389,6 +1393,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -74,7 +74,7 @@ index c11e2751dd64..265e474ffa8e 100644
          // The KEYCODE_MENU event is handled here instead of onKeyDown or onKeyUp because
          // after navigating to another fragment like Settings or Bookmarks, and then back this
          // key event is somehow getting consumed before it reaches onKeyDown or onKeyUp.
-@@ -1392,6 +1398,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1408,6 +1414,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          return super.dispatchKeyEvent(event)
      }
  
@@ -91,10 +91,10 @@ index c11e2751dd64..265e474ffa8e 100644
          // Inspired by
          // https://searchfox.org/mozilla-esr68/source/mobile/android/base/java/org/mozilla/gecko/BrowserApp.java#584-613
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
-index 0cb09f207056..53ac191ceca7 100644
+index 96b3c8c8..8aa56a18 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
-@@ -233,10 +233,12 @@ import org.mozilla.fenix.ext.requireComponents
+@@ -235,10 +235,12 @@ import org.mozilla.fenix.ext.requireComponents
  import org.mozilla.fenix.ext.runIfFragmentIsAttached
  import org.mozilla.fenix.ext.secure
  import org.mozilla.fenix.ext.tabClosedUndoMessage
@@ -107,7 +107,7 @@ index 0cb09f207056..53ac191ceca7 100644
  import org.mozilla.fenix.pbmlock.BlackScreenOverlay
  import org.mozilla.fenix.pbmlock.NavigationOrigin
  import org.mozilla.fenix.pbmlock.observePrivateModeLock
-@@ -1525,6 +1527,11 @@ abstract class BaseBrowserFragment :
+@@ -1523,6 +1525,11 @@ abstract class BaseBrowserFragment :
              topToolbarHeight = getTopToolbarHeight(includeTabStripIfAvailable = customTabSessionId == null),
              bottomToolbarHeight = bottomToolbarHeight,
          )
@@ -119,7 +119,7 @@ index 0cb09f207056..53ac191ceca7 100644
  
          initPdfTools(context = context, rootView = view)
          initializeMicrosurveyFeature(context)
-@@ -1695,6 +1702,7 @@ abstract class BaseBrowserFragment :
+@@ -1693,6 +1700,7 @@ abstract class BaseBrowserFragment :
                  onCloseTabClick = { isPrivate ->
                      showUndoSnackbar(requireContext().tabClosedUndoMessage(isPrivate))
                  },
@@ -128,7 +128,7 @@ index 0cb09f207056..53ac191ceca7 100644
              )
          }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-index 63262feabe88..b52d63a75f90 100644
+index 63262fea..b52d63a7 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 @@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
@@ -575,7 +575,7 @@ index 63262feabe88..b52d63a75f90 100644
 +
 +private fun TabStripItem.toTabStripTabInfo() = TabStripTabInfo(id, title, url, isPrivate, isSelected)
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
-index 22c53525544b..b7fb56c029ff 100644
+index 22c53525..b7fb56c0 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 @@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
@@ -692,7 +692,7 @@ index 22c53525544b..b7fb56c029ff 100644
      TabStripMetrics.newTabTapped.record()
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenu.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenu.kt
 new file mode 100644
-index 000000000000..06b0b527545e
+index 00000000..06b0b527
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenu.kt
 @@ -0,0 +1,75 @@
@@ -772,7 +772,7 @@ index 000000000000..06b0b527545e
 +    )
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Analytics.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Analytics.kt
-index e72e6b933cf3..c0a9ad5390d3 100644
+index e72e6b93..c0a9ad53 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Analytics.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Analytics.kt
 @@ -46,6 +46,8 @@ import org.mozilla.fenix.crashes.NimbusExperimentDataProvider
@@ -808,53 +808,64 @@ index e72e6b933cf3..c0a9ad5390d3 100644
                  ),
              enabled = true,
              nonFatalCrashIntent = pendingIntent,
-diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
-index cf262ac0142c..9d6b65af49df 100644
---- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
-+++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuDialogFragment.kt
-@@ -111,6 +111,7 @@ import org.mozilla.fenix.ext.requireComponents
- import org.mozilla.fenix.ext.runIfFragmentIsAttached
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
+index d2bdee58..fd2d5fca 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
+@@ -16,9 +16,12 @@ import android.view.View
+ import android.view.ViewGroup
+ import android.view.animation.OvershootInterpolator
+ import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.background
+ import androidx.compose.foundation.gestures.awaitEachGesture
+ import androidx.compose.foundation.gestures.awaitFirstDown
+ import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.width
+ import androidx.compose.foundation.shape.CornerSize
+@@ -30,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.hapticfeedback.HapticFeedback
+ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+@@ -39,6 +43,7 @@ import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationExceptio
+ import androidx.compose.ui.input.pointer.PointerId
+ import androidx.compose.ui.input.pointer.PointerInputScope
+ import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.layout.Layout
+ import androidx.compose.ui.platform.LocalHapticFeedback
+ import androidx.compose.ui.platform.testTag
+ import androidx.compose.ui.res.stringResource
+@@ -93,6 +98,7 @@ import org.mozilla.fenix.ext.nav
+ import org.mozilla.fenix.ext.openSetDefaultBrowserOption
+ import org.mozilla.fenix.ext.requireComponents
  import org.mozilla.fenix.ipprotection.ui.IPProtectionSnackbarBinding
- import org.mozilla.fenix.nimbus.FxNimbus
 +import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
- import org.mozilla.fenix.settings.SupportUtils
- import org.mozilla.fenix.settings.deletebrowsingdata.DefaultDeleteBrowsingDataController
- import org.mozilla.fenix.settings.deletebrowsingdata.DefaultDeleteBrowsingDataController.DataStorage
-@@ -181,6 +182,12 @@ class MenuDialogFragment : BottomSheetDialogFragment() {
-     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
-         Events.toolbarMenuVisible.record(NoExtras())
+ import org.mozilla.fenix.snackbar.FenixSnackbarDelegate
+ import org.mozilla.fenix.theme.FirefoxTheme
+ import org.mozilla.fenix.translations.TranslationsEnabledSettings
+@@ -116,6 +122,9 @@ class MenuFragment : BottomSheetDialogFragment() {
+             Events.toolbarMenuVisible.record(NoExtras())
+         }
  
 +        // An optional feature of the patch can show the menu in another window, e.g. a dropdown on large screens.
-+        PatchFeatureHooks.customMenuDialog(this, args.accesspoint)?.let { dialog ->
-+            isPrivate = requireComponents.appStore.state.mode.isPrivate
-+            return dialog
-+        }
++        PatchFeatureHooks.customMenuDialog(this, args.accessPoint)?.let { return it }
 +
-         return object : BottomSheetDialog(requireContext(), theme) {
-                 override fun onKeyDown(
-                     keyCode: Int,
-@@ -299,6 +306,9 @@ class MenuDialogFragment : BottomSheetDialogFragment() {
-             val isTranslationsEnabled =
-                 TranslationsEnabledSettings.dataStore(requireContext()).isEnabled.collectAsState(true)
- 
-+            // Not a bottom sheet when an optional feature of the patch shows the menu in a dropdown.
-+            val isBottomSheet = dialog is BottomSheetDialog
-+
-             MenuDialogBottomSheet(
-                 modifier = Modifier.padding(top = 16.dp, bottom = 16.dp).width(32.dp),
-                 onRequestDismiss = ::dismiss,
-@@ -310,13 +320,18 @@ class MenuDialogFragment : BottomSheetDialogFragment() {
-                                 !settings.shouldUseExpandedToolbar &&
-                                 (isExtensionsExpanded || isMoreMenuExpanded) &&
-                                 args.accesspoint == MenuAccessPoint.Browser,
-+                        visible = isBottomSheet,
-                     ),
-                 snackbarHostState = snackbarHostState,
-                 cornerShape =
--                    MaterialTheme.shapes.extraLarge.copy(
--                        bottomStart = CornerSize(0.dp),
--                        bottomEnd = CornerSize(0.dp),
--                    ),
+         return MenuBottomSheetDialog(requireContext(), theme).apply {
+             setOnShowListener { setupBottomSheet(this) }
+         }
+@@ -235,6 +244,18 @@ class MenuFragment : BottomSheetDialogFragment() {
+                         }
+                     )
+             ) {
++                // Not a bottom sheet when an optional feature of the patch shows the menu in a dropdown.
++                val isBottomSheet = dialog is BottomSheetDialog
++                val cornerShape =
 +                    if (isBottomSheet) {
 +                        MaterialTheme.shapes.extraLarge.copy(
 +                            bottomStart = CornerSize(0.dp),
@@ -862,34 +873,102 @@ index cf262ac0142c..9d6b65af49df 100644
 +                        )
 +                    } else {
 +                        MaterialTheme.shapes.extraLarge
-+                    },
-             ) {
-                 val syncStore = components.backgroundServices.syncStore
-                 val tabCollectionStorage = components.core.tabCollectionStorage
-diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
-index 7c21920b7090..0e24f18f12b1 100644
---- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
-+++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/compose/MainMenu.kt
-@@ -64,6 +64,7 @@ import org.mozilla.fenix.components.menu.MenuDialogTestTag.MORE_OPTION_CHEVRON
- import org.mozilla.fenix.components.menu.compose.header.MozillaAccountMenuItem
- import org.mozilla.fenix.components.menu.store.IPProtectionMenuState
- import org.mozilla.fenix.components.menu.store.WebExtensionMenuItem
-+import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
- import org.mozilla.fenix.theme.FirefoxTheme
- 
- /**
-@@ -241,6 +242,9 @@ fun MainMenu(
-             }
-         },
-     ) {
-+        // The optional features of the patch can add items above the ones of Firefox.
-+        PatchFeatureHooks.all.forEach { it.MainMenuItems(accessPoint) }
++                    }
 +
-         if (isReaderViewActive && accessPoint != MenuAccessPoint.Home) {
-             MenuGroup {
-                 MenuItem(
+                 MenuDialogBottomSheet(
+                     modifier =
+                         Modifier.padding(vertical = FirefoxTheme.layout.space.static200)
+@@ -251,19 +272,21 @@ class MenuFragment : BottomSheetDialogFragment() {
+                                     }
+                                 ),
+                             useDarkBackground = isHeaderDark,
++                            visible = isBottomSheet,
+                         ),
+                     snackbarHostState = snackbarHostState,
+-                    cornerShape =
+-                        MaterialTheme.shapes.extraLarge.copy(
+-                            bottomStart = CornerSize(0.dp),
+-                            bottomEnd = CornerSize(0.dp),
+-                        ),
++                    cornerShape = cornerShape,
+                 ) {
+-                    Menu(
+-                        store = menuStore,
+-                        modifier = Modifier.testTag(MenuTestTag.MAIN_MENU),
+-                        onHeaderDarkBackgroundChanged = { isHeaderDark = it },
+-                    )
++                    Column(modifier = if (isBottomSheet) Modifier else Modifier.clip(cornerShape)) {
++                        // The optional features of the patch can add items above the ones of Firefox.
++                        PatchMainMenuItems(accessPoint = args.accessPoint, isHeaderDark = isHeaderDark)
++
++                        Menu(
++                            store = menuStore,
++                            modifier = Modifier.weight(1f, fill = false).testTag(MenuTestTag.MAIN_MENU),
++                            onHeaderDarkBackgroundChanged = { isHeaderDark = it },
++                        )
++                    }
+                 }
+ 
+                 CustomizeMenuPopupContainer(
+@@ -444,6 +467,56 @@ class MenuFragment : BottomSheetDialogFragment() {
+     }
+ }
+ 
++@Composable
++private fun PatchMainMenuItems(
++    accessPoint: MenuAccessPoint,
++    isHeaderDark: Boolean,
++) {
++    val horizontalPadding = FirefoxTheme.layout.space.static100
++    val topPadding = FirefoxTheme.layout.space.static100
++    val itemSpacing = FirefoxTheme.layout.space.static150
++    val backgroundColor =
++        if (isHeaderDark) {
++            MaterialTheme.colorScheme.surfaceContainerHigh
++        } else {
++            MaterialTheme.colorScheme.surfaceContainer
++        }
++    Layout(
++        content = { PatchFeatureHooks.all.forEach { it.MainMenuItems(accessPoint) } },
++        modifier = Modifier.fillMaxWidth().background(backgroundColor),
++    ) { measurables, constraints ->
++        if (measurables.isEmpty()) {
++            layout(constraints.minWidth, 0) {}
++        } else {
++            val hPad = horizontalPadding.roundToPx()
++            val tPad = topPadding.roundToPx()
++            val spacing = itemSpacing.roundToPx()
++            val maxChildWidth =
++                if (constraints.hasBoundedWidth) {
++                    (constraints.maxWidth - 2 * hPad).coerceAtLeast(0)
++                } else {
++                    constraints.maxWidth
++                }
++            val childConstraints = constraints.copy(minWidth = 0, maxWidth = maxChildWidth, minHeight = 0)
++            val placeables = measurables.map { it.measure(childConstraints) }
++            val width =
++                if (constraints.hasBoundedWidth) {
++                    constraints.maxWidth
++                } else {
++                    placeables.maxOf { it.width } + 2 * hPad
++                }
++            val height = tPad + placeables.sumOf { it.height } + spacing * (placeables.size - 1)
++            layout(width, height) {
++                var y = tPad
++                placeables.forEach { placeable ->
++                    placeable.placeRelative(hPad, y)
++                    y += placeable.height + spacing
++                }
++            }
++        }
++    }
++}
++
+ @Composable
+ private fun CustomizeMenuPopupContainer(
+     popupOffset: Offset?,
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
-index 6de58c03833d..d8de95959d7c 100644
+index 6de58c03..d8de9595 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarComposable.kt
 @@ -56,6 +56,7 @@ import org.mozilla.fenix.components.AppStore
@@ -919,7 +998,7 @@ index 6de58c03833d..d8de95959d7c 100644
                                              store = toolbarStore,
                                              cfr = toolbarCFR,
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt
-index 5264ea70f6ba..a0286dc4854b 100644
+index 5264ea70..a0286dc4 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt
 @@ -8,6 +8,7 @@ import mozilla.components.support.utils.ext.pixelSizeFor
@@ -964,10 +1043,10 @@ index 5264ea70f6ba..a0286dc4854b 100644
 +    return toolbarHeight + tabStripHeight + addressBarRowsHeight
  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-index e0188e39be22..8b94c2a3a40e 100644
+index 9ea2f90b..cf33e371 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/HomeFragment.kt
-@@ -135,6 +135,7 @@ import org.mozilla.fenix.ext.nav
+@@ -130,6 +130,7 @@ import org.mozilla.fenix.ext.nav
  import org.mozilla.fenix.ext.recordEventInNimbus
  import org.mozilla.fenix.ext.requireComponents
  import org.mozilla.fenix.ext.tabClosedUndoMessage
@@ -975,7 +1054,7 @@ index e0188e39be22..8b94c2a3a40e 100644
  import org.mozilla.fenix.home.bookmarks.BookmarksFeature
  import org.mozilla.fenix.home.bookmarks.controller.DefaultBookmarksController
  import org.mozilla.fenix.home.collections.migration.CollectionsMigrationCardAction
-@@ -1130,6 +1131,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
+@@ -1154,6 +1155,7 @@ class HomeFragment : Fragment(), UserInteractionHandler, OnLongPressedListener {
                  onCloseTabClick = { isPrivate ->
                      showUndoSnackbar(requireContext().tabClosedUndoMessage(isPrivate))
                  },
@@ -984,7 +1063,7 @@ index e0188e39be22..8b94c2a3a40e 100644
              )
          }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
-index 93342ca6a3a2..17ad7da350c1 100644
+index 5378a451..4021dcb2 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
 @@ -55,6 +55,7 @@ import org.mozilla.fenix.components.appstate.AppAction.SearchAction.SearchStarte
@@ -1016,7 +1095,7 @@ index 93342ca6a3a2..17ad7da350c1 100644
          }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
 new file mode 100644
-index 000000000000..0ee4ddffcd8e
+index 00000000..0ee4ddff
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
 @@ -0,0 +1,532 @@
@@ -1554,7 +1633,7 @@ index 000000000000..0ee4ddffcd8e
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt
 new file mode 100644
-index 000000000000..2c1fdae526c6
+index 00000000..2c1fdae5
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt
 @@ -0,0 +1,43 @@
@@ -1602,7 +1681,7 @@ index 000000000000..2c1fdae526c6
 +        .show()
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
-index 878e7d62e3ec..3ca1758d2ee9 100644
+index 878e7d62..3ca1758d 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 @@ -17,6 +17,7 @@ import android.widget.Toast
@@ -1740,10 +1819,10 @@ index 878e7d62e3ec..3ca1758d2ee9 100644
          val progressBar =
              ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
-index af8afb93cf30..b8495e4b22da 100644
+index 44a2c711..4028ea9f 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
-@@ -37,6 +37,7 @@ import org.mozilla.fenix.ext.isWideWindow
+@@ -38,6 +38,7 @@ import org.mozilla.fenix.ext.isWideWindow
  import org.mozilla.fenix.ext.nav
  import org.mozilla.fenix.ext.requireComponents
  import org.mozilla.fenix.ext.showToolbar
@@ -1751,8 +1830,8 @@ index af8afb93cf30..b8495e4b22da 100644
  import org.mozilla.fenix.settings.settingssearch.PreferenceFileInformation.CustomizationPreferences
  import org.mozilla.fenix.settings.settingssearch.SettingsSearchItem
  import org.mozilla.fenix.settings.settingssearch.SettingsSearchProvider
-@@ -70,6 +71,7 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
-         setPreferencesFromResource(R.xml.customization_preferences, rootKey)
+@@ -75,6 +76,7 @@ class CustomizationFragment : PreferenceFragmentCompat(), SystemInsetsPaddedFrag
+         isOledThemeApplied = requireComponents.settings.shouldUseOledTheme
  
          setupPreferences(dynamicFeaturesStatus)
 +        PatchFeatureHooks.all.forEach { it.addCustomizationPreferences(this) }
@@ -1760,7 +1839,7 @@ index af8afb93cf30..b8495e4b22da 100644
  
      override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
-index 53cfe207d67b..4ddc00577b61 100644
+index 53cfe207..4ddc0057 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutFragment.kt
 @@ -29,6 +29,8 @@ import org.mozilla.fenix.ext.components
@@ -1794,7 +1873,7 @@ index 53cfe207d67b..4ddc00577b61 100644
      }
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
-index ecb5890d8b48..a24991594461 100644
+index ecb5890d..a2499159 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/about/AboutItem.kt
 @@ -13,6 +13,9 @@ sealed class AboutItem {
@@ -1809,7 +1888,7 @@ index ecb5890d8b48..a24991594461 100644
  enum class AboutItemType {
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/patch_features_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/patch_features_strings.xml
 new file mode 100644
-index 000000000000..f180679a520d
+index 00000000..f180679a
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/patch_features_strings.xml
 @@ -0,0 +1,14 @@
@@ -1829,7 +1908,7 @@ index 000000000000..f180679a520d
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/patch_features_strings.xml b/mobile/android/fenix/app/src/main/res/values/patch_features_strings.xml
 new file mode 100644
-index 000000000000..ab8ad0fe0c08
+index 00000000..ab8ad0fe
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/patch_features_strings.xml
 @@ -0,0 +1,28 @@
@@ -1863,7 +1942,7 @@ index 000000000000..ab8ad0fe0c08
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt
 new file mode 100644
-index 000000000000..c426113bd901
+index 00000000..c426113b
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt
 @@ -0,0 +1,62 @@
@@ -1931,7 +2010,7 @@ index 000000000000..c426113bd901
 +    }}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/CustomizationPreferencesTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/CustomizationPreferencesTest.kt
 new file mode 100644
-index 000000000000..6a306e57320d
+index 00000000..6a306e57
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/CustomizationPreferencesTest.kt
 @@ -0,0 +1,53 @@
@@ -1990,7 +2069,7 @@ index 000000000000..6a306e57320d
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PatchFeaturesTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PatchFeaturesTest.kt
 new file mode 100644
-index 000000000000..a0222919147a
+index 00000000..a0222919
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PatchFeaturesTest.kt
 @@ -0,0 +1,115 @@

@@ -475,9 +475,10 @@ Modifiche piccole ai file esistenti: `TabStrip.kt` (azioni del menu; il "+" lasc
 funzioni facoltative, con `PatchFeatureHooks.openNewTab`), `BaseBrowserFragment.kt`, `HomeFragment.kt`
 (messaggio «Schede chiuse» con Annulla dopo «Chiudi le altre schede»), `HomeActivity.kt` (i tasti passano prima dalle
 funzioni facoltative, `PatchFeatureHooks.onKeyEvent`, che compaiono anche nella schermata delle scorciatoie di
-Android, `PatchFeatureHooks.keyboardShortcuts`), `MenuDialogFragment.kt` (una funzione facoltativa può mostrare il
-menu in un'altra finestra, `PatchFeatureHooks.menuDialog`: in quel caso niente maniglia e angoli tutti arrotondati), `MainMenu.kt` (voci
-delle funzioni facoltative in cima al menu, `PatchFeatureHooks.MainMenuItems`), `CustomizationFragment.kt`
+Android, `PatchFeatureHooks.keyboardShortcuts`), `MenuFragment.kt` (una funzione facoltativa può mostrare il
+menu in un'altra finestra, `PatchFeatureHooks.menuDialog`: in quel caso niente maniglia e angoli tutti arrotondati;
+in cima al menu, sopra le voci di Firefox, compaiono le voci delle funzioni facoltative con `PatchFeatureHooks.MainMenuItems`),
+`CustomizationFragment.kt`
 (preferenze delle funzioni facoltative in Impostazioni → Personalizza, `PatchFeatureHooks.addCustomizationPreferences`);
 in `HomeActivity.kt` anche l'avvio delle funzioni facoltative (`PatchFeatureHooks.onActivityCreated`).
 `Analytics.kt` lascia a una funzione facoltativa decidere dove vanno le segnalazioni dei crash
