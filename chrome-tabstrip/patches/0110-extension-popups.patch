@@ -202,10 +202,10 @@ index 00000000..dac5ed2e
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt
 new file mode 100644
-index 00000000..aa80f97e
+index 00000000..2446321f
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt
-@@ -0,0 +1,1090 @@
+@@ -0,0 +1,1094 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -216,6 +216,7 @@ index 00000000..aa80f97e
 +import android.content.Context
 +import android.content.Intent
 +import android.content.SharedPreferences
++import android.content.pm.PackageManager
 +import android.graphics.Bitmap
 +import android.graphics.Canvas
 +import android.graphics.Color
@@ -240,6 +241,7 @@ index 00000000..aa80f97e
 +import android.widget.ImageView
 +import android.widget.LinearLayout
 +import android.widget.TextView
++import androidx.activity.result.contract.ActivityResultContracts
 +import androidx.annotation.VisibleForTesting
 +import androidx.appcompat.app.AppCompatActivity
 +import androidx.appcompat.content.res.AppCompatResources
@@ -923,6 +925,19 @@ index 00000000..aa80f97e
 + */
 +class ExtensionPopupDialogFragment : DialogFragment(), EngineSession.Observer {
 +    private val promptFeature = ViewBoundFeatureWrapper<PromptFeature>()
++    private val requestPermissionsLauncher =
++        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
++            val permissions = results.keys.toTypedArray()
++            val grantResults =
++                IntArray(permissions.size) { index ->
++                    if (results[permissions[index]] == true) {
++                        PackageManager.PERMISSION_GRANTED
++                    } else {
++                        PackageManager.PERMISSION_DENIED
++                    }
++                }
++            promptFeature.get()?.onPermissionsResult(permissions, grantResults)
++        }
 +    private var engineView: EngineView? = null
 +    private var titleIconView: ImageView? = null
 +    private var pinButton: ImageButton? = null
@@ -933,6 +948,7 @@ index 00000000..aa80f97e
 +    internal val extensionIdArg: String
 +        get() = arguments?.getString(ARG_EXTENSION_ID).orEmpty()
 +
++    @Suppress("DEPRECATION")
 +    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
 +        val context = requireContext()
 +        val settings = context.components.settings
@@ -1156,7 +1172,7 @@ index 00000000..aa80f97e
 +                    isEmailMaskFeatureEnabled = { components.settings.isEmailMaskFeatureEnabled },
 +                    fileUploadsDirCleaner = components.core.fileUploadsDirCleaner,
 +                    onNeedToRequestPermissions = { permissions ->
-+                        requestPermissions(permissions, REQUEST_CODE_PROMPT_PERMISSIONS)
++                        requestPermissionsLauncher.launch(permissions)
 +                    },
 +                ),
 +            owner = this,
@@ -1228,17 +1244,6 @@ index 00000000..aa80f97e
 +        canGoBack?.let { this.canGoBack = it }
 +    }
 +
-+    @Suppress("OVERRIDE_DEPRECATION")
-+    override fun onRequestPermissionsResult(
-+        requestCode: Int,
-+        permissions: Array<String>,
-+        grantResults: IntArray,
-+    ) {
-+        if (requestCode == REQUEST_CODE_PROMPT_PERMISSIONS) {
-+            promptFeature.get()?.onPermissionsResult(permissions, grantResults)
-+        }
-+    }
-+
 +    internal fun updateTitleIcon(bitmap: Bitmap) {
 +        titleIconView?.apply {
 +            clearColorFilter()
@@ -1288,7 +1293,6 @@ index 00000000..aa80f97e
 +
 +    companion object {
 +        private const val ARG_EXTENSION_ID = "extension_id"
-+        private const val REQUEST_CODE_PROMPT_PERMISSIONS = 1
 +
 +        internal fun newInstance(extensionId: String): ExtensionPopupDialogFragment =
 +            ExtensionPopupDialogFragment().apply {

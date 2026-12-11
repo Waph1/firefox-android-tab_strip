@@ -771,10 +771,10 @@ index 00000000..20ae831f
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
 new file mode 100644
-index 00000000..d2127902
+index 00000000..618c2809
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
-@@ -0,0 +1,1434 @@
+@@ -0,0 +1,1438 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -944,11 +944,14 @@ index 00000000..d2127902
 +    private var appliedDesktopModeWindowSize: Boolean? = null
 +
 +    private val extensionPopupObserver =
-+        WebExtensionPopupObserver(store) { webExtensionState ->
-+            if (MultiWindowFeature.isSecondaryWindowFocused(windowId)) {
-+                PatchFeatureHooks.extensionPopupOpened(activity, webExtensionState)
-+            }
-+        }
++        WebExtensionPopupObserver(
++            store = store,
++            onOpenPopup = { webExtensionState ->
++                if (MultiWindowFeature.isSecondaryWindowFocused(windowId)) {
++                    PatchFeatureHooks.extensionPopupOpened(activity, webExtensionState)
++                }
++            },
++        )
 +
 +    private val backCallback =
 +        object : OnBackPressedCallback(true) {
@@ -972,7 +975,7 @@ index 00000000..d2127902
 +        initializeWindowTabs(activity.intent)
 +
 +        activity.onBackPressedDispatcher.addCallback(activity, backCallback)
-+        activity.lifecycle.addObserver(extensionPopupObserver)
++        extensionPopupObserver.start()
 +
 +        observeWindowState()
 +        observeDesktopModeOnResize()
@@ -1079,6 +1082,7 @@ index 00000000..d2127902
 +    }
 +
 +    override fun onDestroy() {
++        extensionPopupObserver.stop()
 +        activePromptFeature?.stop()
 +        activePromptFeature = null
 +        activeFullScreenFeature?.stop()
@@ -1156,7 +1160,7 @@ index 00000000..d2127902
 +        if (activeTab == null) {
 +            openTabInWindow(url = resolvedUrl, isPrivate = currentWindowState()?.isPrivateMode == true)
 +        } else {
-+            sessionUseCases.loadUrl(url = resolvedUrl, tabId = activeTab.id)
++            sessionUseCases.loadUrl(url = resolvedUrl, sessionId = activeTab.id)
 +        }
 +    }
 +
@@ -2249,10 +2253,10 @@ index 00000000..e5f26e32
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
 new file mode 100644
-index 00000000..9c67d1b6
+index 00000000..e0795814
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,133 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2265,7 +2269,10 @@ index 00000000..9c67d1b6
 +import org.junit.Assert.assertNull
 +import org.junit.Assert.assertTrue
 +import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
 +
++@RunWith(RobolectricTestRunner::class)
 +class MultiWindowTest {
 +    @Test
 +    fun `shouldRedirectHomeLaunch opens secondary window for Phone plus DeX or split-screen tasks`() {

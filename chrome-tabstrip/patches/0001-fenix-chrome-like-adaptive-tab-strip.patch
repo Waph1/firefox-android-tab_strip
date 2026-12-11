@@ -2291,7 +2291,7 @@ index 00000000..fef279ff
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 new file mode 100644
-index 00000000..695e15da
+index 00000000..c6030b76
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 @@ -0,0 +1,465 @@
@@ -2703,7 +2703,7 @@ index 00000000..695e15da
 +
 +    @Test
 +    fun `tabs owned by another window keep their desktop mode when primary window resizes`() =
-+        scope.runTest {
++        runTest(testDispatcher) {
 +            val ownSession: EngineSession = mockk(relaxed = true)
 +            val secondarySession: EngineSession = mockk(relaxed = true)
 +            val store =
