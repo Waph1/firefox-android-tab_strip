@@ -1,6 +1,6 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/Mouse.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/Mouse.kt
 new file mode 100644
-index 00000000000..dd049ea42a6
+index 00000000..dd049ea4
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/Mouse.kt
 @@ -0,0 +1,62 @@
@@ -68,10 +68,10 @@ index 00000000000..dd049ea42a6
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MouseFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MouseFeature.kt
 new file mode 100644
-index 00000000000..dfcd8ff5890
+index 00000000..4be26428
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MouseFeature.kt
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,198 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -194,7 +194,10 @@ index 00000000000..dfcd8ff5890
 +            if (event.changes.none { it.type == PointerType.Mouse }) continue
 +            when (event.type) {
 +                PointerEventType.Enter -> onHover(true)
-+                PointerEventType.Exit -> onHover(false)
++                PointerEventType.Exit -> {
++                    onHover(false)
++                    pendingClick = null
++                }
 +                PointerEventType.Press -> {
 +                    onHover(false)
 +                    pendingClick =
@@ -208,7 +211,12 @@ index 00000000000..dfcd8ff5890
 +                    pendingClick?.let { click ->
 +                        pendingClick = null
 +                        event.changes.forEach { it.consume() }
-+                        click()
++                        val inBounds =
++                            event.changes.any {
++                                it.position.x in 0f..size.width.toFloat() &&
++                                    it.position.y in 0f..size.height.toFloat()
++                            }
++                        if (inBounds) click()
 +                    }
 +                }
 +                else -> Unit
@@ -264,7 +272,7 @@ index 00000000000..dfcd8ff5890
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MouseTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MouseTest.kt
 new file mode 100644
-index 00000000000..a3a14b235ce
+index 00000000..a3a14b23
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MouseTest.kt
 @@ -0,0 +1,48 @@

@@ -1,6 +1,6 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroups.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroups.kt
 new file mode 100644
-index 00000000000..9209bbd5494
+index 00000000..9209bbd5
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroups.kt
 @@ -0,0 +1,144 @@
@@ -150,10 +150,10 @@ index 00000000000..9209bbd5494
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroupsFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroupsFeature.kt
 new file mode 100644
-index 00000000000..56633188313
+index 00000000..65c9c908
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabGroupsFeature.kt
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,392 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -252,6 +252,7 @@ index 00000000000..56633188313
 +object TabGroupsFeature : PatchFeatureHooks {
 +    private val scope = MainScope()
 +    private val groupData = MutableStateFlow(TabGroupData())
++    private val groupsById = MutableStateFlow<Map<String, TabGroup>>(emptyMap())
 +    private val collapsedGroupIds = MutableStateFlow(emptySet<String>())
 +    private var preferences: SharedPreferences? = null
 +    private var components: Components? = null
@@ -274,9 +275,10 @@ index 00000000000..56633188313
 +
 +        scope.launch {
 +            components.core.tabGroupRepository.tabGroupDataFlow.collect { data ->
++                groupsById.value = data.tabGroups.associateBy { it.id }
 +                groupData.value = data
 +                // The deleted groups are forgotten.
-+                val groupIds = data.tabGroups.mapTo(HashSet()) { it.id }
++                val groupIds = groupsById.value.keys
 +                collapsedGroupIds.value.filterTo(HashSet()) { it in groupIds }.let { saveCollapsed(it) }
 +            }
 +        }
@@ -342,7 +344,8 @@ index 00000000000..56633188313
 +        content: @Composable () -> Unit,
 +    ) {
 +        val data by groupData.collectAsState()
-+        val group = if (tab.isPrivate) null else data.groupOf(tab.id)
++        val groups by groupsById.collectAsState()
++        val group = if (tab.isPrivate) null else data.tabGroupAssignments[tab.id]?.let { groups[it] }
 +        val color = group?.theme?.toTabGroupTheme()?.primary ?: Color.Unspecified
 +        val isShown = group != null && LocalContext.current.components.settings.tabGroupsEnabled
 +        // The tabs of a group are underlined with its color.
@@ -403,18 +406,31 @@ index 00000000000..56633188313
 +     */
 +    private fun leaveGroup(groupId: String): Boolean {
 +        val components = components ?: return false
-+        val state = components.core.store.state
-+        val selectedTab = state.selectedTab ?: return true
-+        val data = groupData.value
-+        if (data.tabGroupAssignments[selectedTab.id] != groupId) return true
-+        val tabIds = state.getNormalOrPrivateTabs(selectedTab.content.private).map { it.id }
-+        val tabId =
-+            nearestTabOutside(tabIds, selectedTab.id) {
-+                data.tabGroupAssignments[it] == groupId ||
-+                    isTabHiddenByGroup(it, data, collapsedGroupIds.value, selectedTabId = null)
-+            } ?: return false
++        val selectedTab = components.core.store.state.selectedTab ?: return true
++        if (groupData.value.tabGroupAssignments[selectedTab.id] != groupId) return true
++        val tabId = tabToSelectOutside(groupId) ?: return false
 +        components.useCases.tabsUseCases.selectTab(tabId)
 +        return true
++    }
++
++    /** Whether [groupId] can be left (collapsed or closed): either its tabs aren't selected, or another tab can be. */
++    private fun canLeaveGroup(groupId: String): Boolean {
++        val components = components ?: return false
++        val selectedTab = components.core.store.state.selectedTab ?: return true
++        if (groupData.value.tabGroupAssignments[selectedTab.id] != groupId) return true
++        return tabToSelectOutside(groupId) != null
++    }
++
++    private fun tabToSelectOutside(groupId: String): String? {
++        val components = components ?: return null
++        val state = components.core.store.state
++        val selectedTab = state.selectedTab ?: return null
++        val data = groupData.value
++        val tabIds = state.getNormalOrPrivateTabs(selectedTab.content.private).map { it.id }
++        return nearestTabOutside(tabIds, selectedTab.id) {
++            data.tabGroupAssignments[it] == groupId ||
++                isTabHiddenByGroup(it, data, collapsedGroupIds.value, selectedTabId = null)
++        }
 +    }
 +
 +    private fun ungroup(group: TabGroup) {
@@ -501,7 +517,10 @@ index 00000000000..56633188313
 +                        MenuItem.TextItem(text = Text.Resource(R.string.tabstrip_groups_ungroup)) {
 +                            ungroup(currentGroup)
 +                        },
-+                        MenuItem.TextItem(text = Text.Resource(R.string.tabstrip_groups_close)) {
++                        MenuItem.TextItem(
++                            text = Text.Resource(R.string.tabstrip_groups_close),
++                            enabled = canLeaveGroup(currentGroup.id),
++                        ) {
 +                            closeGroup(currentGroup)
 +                        },
 +                    ),
@@ -511,9 +530,6 @@ index 00000000000..56633188313
 +        }
 +    }
 +}
-+
-+private fun TabGroupData.groupOf(tabId: String): TabGroup? =
-+    tabGroupAssignments[tabId]?.let { groupId -> tabGroups.firstOrNull { it.id == groupId } }
 +
 +/** The theme of a group, stored like Firefox does (the name of the theme); an unknown one is the first theme. */
 +private fun String.toTabGroupTheme(): TabGroupTheme =
@@ -532,7 +548,7 @@ index 00000000000..56633188313
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/tab_groups_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/tab_groups_strings.xml
 new file mode 100644
-index 00000000000..53cda5ffc9f
+index 00000000..53cda5ff
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/tab_groups_strings.xml
 @@ -0,0 +1,15 @@
@@ -553,7 +569,7 @@ index 00000000000..53cda5ffc9f
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/tab_groups_strings.xml b/mobile/android/fenix/app/src/main/res/values/tab_groups_strings.xml
 new file mode 100644
-index 00000000000..fa99d9e28e5
+index 00000000..fa99d9e2
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/tab_groups_strings.xml
 @@ -0,0 +1,25 @@
@@ -584,7 +600,7 @@ index 00000000000..fa99d9e28e5
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabGroupsTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabGroupsTest.kt
 new file mode 100644
-index 00000000000..af2a7f65cf3
+index 00000000..af2a7f65
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabGroupsTest.kt
 @@ -0,0 +1,100 @@

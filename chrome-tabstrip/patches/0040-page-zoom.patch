@@ -1,6 +1,6 @@
 diff --git a/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/background.js b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/background.js
 new file mode 100644
-index 00000000000..e4ba0ed537d
+index 00000000..e4ba0ed5
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/background.js
 @@ -0,0 +1,55 @@
@@ -61,7 +61,7 @@ index 00000000000..e4ba0ed537d
 +});
 diff --git a/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/content.js b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/content.js
 new file mode 100644
-index 00000000000..c7a7db86b46
+index 00000000..c7a7db86
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/content.js
 @@ -0,0 +1,42 @@
@@ -109,7 +109,7 @@ index 00000000000..c7a7db86b46
 +});
 diff --git a/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/manifest.json b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/manifest.json
 new file mode 100644
-index 00000000000..4993a68338f
+index 00000000..4993a683
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/assets/extensions/chrome-tabstrip-zoom/manifest.json
 @@ -0,0 +1,22 @@
@@ -137,7 +137,7 @@ index 00000000000..4993a68338f
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoom.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoom.kt
 new file mode 100644
-index 00000000000..802815b9440
+index 00000000..802815b9
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoom.kt
 @@ -0,0 +1,105 @@
@@ -248,10 +248,10 @@ index 00000000000..802815b9440
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoomFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoomFeature.kt
 new file mode 100644
-index 00000000000..9f8a83d2324
+index 00000000..50e5545b
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PageZoomFeature.kt
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,340 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -261,6 +261,7 @@ index 00000000000..9f8a83d2324
 +import android.content.Context
 +import android.content.SharedPreferences
 +import android.view.KeyEvent
++import android.view.KeyboardShortcutInfo
 +import android.widget.Toast
 +import androidx.compose.foundation.layout.Row
 +import androidx.compose.material3.Text
@@ -388,11 +389,35 @@ index 00000000000..9f8a83d2324
 +            val zoom = changeZoom(shortcut) ?: return true
 +            // There is no zoom indicator in the address bar: tell the new zoom.
 +            toast?.cancel()
-+            toast = Toast.makeText(activity, activity.getString(R.string.page_zoom_toast, zoom), Toast.LENGTH_SHORT)
++            toast =
++                Toast.makeText(
++                    activity.applicationContext,
++                    activity.getString(R.string.page_zoom_toast, zoom),
++                    Toast.LENGTH_SHORT,
++                )
 +            toast?.show()
 +        }
 +        return true
 +    }
++
++    override fun keyboardShortcuts(context: Context): List<KeyboardShortcutInfo> =
++        listOf(
++            KeyboardShortcutInfo(
++                context.getString(R.string.page_zoom_zoom_in),
++                KeyEvent.KEYCODE_EQUALS,
++                KeyEvent.META_CTRL_ON,
++            ),
++            KeyboardShortcutInfo(
++                context.getString(R.string.page_zoom_zoom_out),
++                KeyEvent.KEYCODE_MINUS,
++                KeyEvent.META_CTRL_ON,
++            ),
++            KeyboardShortcutInfo(
++                context.getString(R.string.page_zoom_shortcut_reset),
++                KeyEvent.KEYCODE_0,
++                KeyEvent.META_CTRL_ON,
++            ),
++        )
 +
 +    @Composable
 +    override fun MainMenuItems(accessPoint: MenuAccessPoint) {
@@ -487,7 +512,7 @@ index 00000000000..9f8a83d2324
 +        if (new == old) return
 +        state.value = new
 +        if (new.defaultZoom != old.defaultZoom || new.sites != old.sites) {
-+            preferences?.let { saveState(it, new) }
++            preferences?.let { saveState(it, old, new) }
 +        }
 +    }
 +
@@ -504,6 +529,7 @@ index 00000000000..9f8a83d2324
 +
 +    private fun loadState(preferences: SharedPreferences) =
 +        PageZoomState(
++            isEnabled = AdaptiveTabStrip.isLargeWindow.value == true,
 +            defaultZoom = preferences.getInt(PREF_DEFAULT_ZOOM, NO_PAGE_ZOOM),
 +            sites =
 +                preferences.all
@@ -514,12 +540,17 @@ index 00000000000..9f8a83d2324
 +
 +    private fun saveState(
 +        preferences: SharedPreferences,
-+        state: PageZoomState,
++        old: PageZoomState,
++        new: PageZoomState,
 +    ) {
 +        preferences.edit {
-+            clear()
-+            putInt(PREF_DEFAULT_ZOOM, state.defaultZoom)
-+            state.sites.forEach { (site, zoom) -> putInt(PREF_SITE_PREFIX + site, zoom) }
++            if (new.defaultZoom != old.defaultZoom) {
++                putInt(PREF_DEFAULT_ZOOM, new.defaultZoom)
++            }
++            (old.sites.keys - new.sites.keys).forEach { remove(PREF_SITE_PREFIX + it) }
++            new.sites.forEach { (site, zoom) ->
++                if (old.sites[site] != zoom) putInt(PREF_SITE_PREFIX + site, zoom)
++            }
 +        }
 +    }
 +}
@@ -563,10 +594,10 @@ index 00000000000..9f8a83d2324
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/page_zoom_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/page_zoom_strings.xml
 new file mode 100644
-index 00000000000..bf012633a6b
+index 00000000..c4751ab1
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/page_zoom_strings.xml
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,18 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -578,6 +609,7 @@ index 00000000000..bf012633a6b
 +    <string name="page_zoom_zoom_in">Ingrandisci</string>
 +    <string name="page_zoom_reset">Torna a %1$s</string>
 +    <string name="page_zoom_toast">Zoom %1$d%%</string>
++    <string name="page_zoom_shortcut_reset">Ripristina lo zoom</string>
 +    <string name="page_zoom_preferences_category">Zoom delle pagine (schermo grande)</string>
 +    <string name="page_zoom_default_title">Zoom predefinito</string>
 +    <string name="page_zoom_reset_sites_title">Azzera lo zoom dei siti</string>
@@ -586,10 +618,10 @@ index 00000000000..bf012633a6b
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/page_zoom_strings.xml b/mobile/android/fenix/app/src/main/res/values/page_zoom_strings.xml
 new file mode 100644
-index 00000000000..4b54c95758a
+index 00000000..3afea9c9
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/page_zoom_strings.xml
-@@ -0,0 +1,30 @@
+@@ -0,0 +1,32 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -609,6 +641,8 @@ index 00000000000..4b54c95758a
 +    <string name="page_zoom_reset">Back to %1$s</string>
 +    <!-- Message shown when the zoom is changed with the keyboard. %1$d is the zoom in percent. -->
 +    <string name="page_zoom_toast">Zoom %1$d%%</string>
++    <!-- Keyboard shortcut resetting the zoom of the page to the default zoom (Ctrl+0). -->
++    <string name="page_zoom_shortcut_reset">Reset zoom</string>
 +    <!-- Title of the zoom preferences in Settings → Customize. -->
 +    <string name="page_zoom_preferences_category">Page zoom (large screen)</string>
 +    <!-- Preference choosing the zoom of the sites without a zoom of their own. -->
@@ -622,7 +656,7 @@ index 00000000000..4b54c95758a
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PageZoomTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PageZoomTest.kt
 new file mode 100644
-index 00000000000..d4359b686e5
+index 00000000..d4359b68
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/PageZoomTest.kt
 @@ -0,0 +1,91 @@

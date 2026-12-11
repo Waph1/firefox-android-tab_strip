@@ -51,9 +51,22 @@ for ((i = ${#REMOVE[@]} - 1; i >= 0; i--)); do
         info "Rimuovo $patch"
         git apply -R "$PATCHES_DIR/$patch"
     else
-        die "$patch non risulta applicata (o i file sono stati modificati a mano)." \
-            "Per tornare al codice originale: git -C $FIREFOX_DIR checkout HEAD -- ${PATCH_PATHS[*]}" \
-            "&& git -C $FIREFOX_DIR clean -fd -- ${PATCH_PATHS[*]} && rm -f $(applied_file "$FIREFOX_DIR")"
+        prepare_three_way
+        stage_patches
+        TMP_INDEX="$(mktemp)"
+        cp "$(git rev-parse --git-path index)" "$TMP_INDEX"
+        if GIT_INDEX_FILE="$TMP_INDEX" git apply --cached --3way -R "$PATCHES_DIR/$patch" >/dev/null 2>&1 &&
+            git apply --3way -R --whitespace=nowarn "$PATCHES_DIR/$patch" >/dev/null 2>&1; then
+            rm -f "$TMP_INDEX"
+            unstage_patches
+            info "Rimossa $patch (con merge a 3 vie)"
+        else
+            rm -f "$TMP_INDEX"
+            unstage_patches
+            die "$patch non risulta applicata (o i file sono stati modificati a mano)." \
+                "Per tornare al codice originale: git -C $FIREFOX_DIR checkout HEAD -- ${PATCH_PATHS[*]}" \
+                "&& git -C $FIREFOX_DIR clean -fd -- ${PATCH_PATHS[*]} && rm -f $(applied_file "$FIREFOX_DIR")"
+        fi
     fi
     REMAINING=()
     for applied in "${APPLIED[@]}"; do

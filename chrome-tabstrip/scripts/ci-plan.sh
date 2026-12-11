@@ -3,6 +3,7 @@
 #
 # Variabili d'ambiente (impostate dal workflow):
 #   MODE          "release" (pubblica nelle Release del repository) o "test" (solo artifact, chiave temporanea)
+#   VARIANT       "release", "nightly" o "debug" (in modalità release è ammessa solo "release")
 #   FORCE         "true" per ricompilare anche se la release di questa versione esiste già
 #   HAS_KEY       "true" se il secret APK_SIGNING_PASSWORD è configurato
 #   EVENT         nome dell'evento GitHub (schedule, workflow_dispatch, ...)
@@ -25,6 +26,9 @@ if [ "${MODE:-release}" = "test" ]; then
     output build true
     exit 0
 fi
+
+[ "${VARIANT:-release}" = "release" ] ||
+    die "in modalità release si pubblica solo la variante 'release', non '$VARIANT'"
 
 REF="$(resolve_firefox_ref)"
 case "$REF" in

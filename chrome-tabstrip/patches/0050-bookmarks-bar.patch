@@ -1,9 +1,9 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBar.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBar.kt
 new file mode 100644
-index 00000000000..712a963d10b
+index 00000000..11b48b36
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBar.kt
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,86 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -51,15 +51,17 @@ index 00000000000..712a963d10b
 + * @param availableWidth The width of the bookmarks toolbar.
 + * @param overflowButtonWidth The width of the » button.
 + * @param spacing The space between two items, and between the last one and the » button.
++ * @param hasMoreItems Whether there are additional items beyond [itemWidths] that didn't fit.
 + */
 +internal fun visibleBookmarksCount(
 +    itemWidths: List<Int>,
 +    availableWidth: Int,
 +    overflowButtonWidth: Int,
 +    spacing: Int,
++    hasMoreItems: Boolean = false,
 +): Int {
 +    val totalWidth = itemWidths.sum() + spacing * (itemWidths.size - 1).coerceAtLeast(0)
-+    if (totalWidth <= availableWidth) return itemWidths.size
++    if (!hasMoreItems && totalWidth <= availableWidth) return itemWidths.size
 +
 +    val room = availableWidth - overflowButtonWidth - spacing
 +    var usedWidth = 0
@@ -90,10 +92,10 @@ index 00000000000..712a963d10b
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarContent.kt
 new file mode 100644
-index 00000000000..b18813a123e
+index 00000000..1c56e8a4
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarContent.kt
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,513 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -140,6 +142,7 @@ index 00000000000..b18813a123e
 +import androidx.compose.ui.input.pointer.isSecondaryPressed
 +import androidx.compose.ui.input.pointer.isTertiaryPressed
 +import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.layout.Placeable
 +import androidx.compose.ui.layout.SubcomposeLayout
 +import androidx.compose.ui.layout.onSizeChanged
 +import androidx.compose.ui.platform.LocalDensity
@@ -234,16 +237,34 @@ index 00000000000..b18813a123e
 +    SubcomposeLayout(modifier = Modifier.fillMaxSize()) { constraints ->
 +        val height = constraints.maxHeight
 +        val itemConstraints = Constraints(maxWidth = ItemMaxWidth.roundToPx(), maxHeight = height)
-+        val placeables =
-+            items.map { item ->
-+                subcompose(item.guid) { BookmarksBarItem(item, isPrivate, actions) }.first().measure(itemConstraints)
-+            }
 +        val spacing = ItemSpacing.roundToPx()
 +        val overflowButtonWidth = OverflowButtonWidth.roundToPx()
++        val placeables = mutableListOf<Placeable>()
++        var usedWidth = 0
++        var overflow = false
++        for (item in items) {
++            val placeable =
++                subcompose(item.guid) { BookmarksBarItem(item, isPrivate, actions) }
++                    .first()
++                    .measure(itemConstraints)
++            val nextWidth = usedWidth + placeable.width + if (placeables.isNotEmpty()) spacing else 0
++            if (nextWidth > constraints.maxWidth) {
++                overflow = true
++                break
++            }
++            placeables.add(placeable)
++            usedWidth = nextWidth
++        }
 +        val count =
-+            visibleBookmarksCount(placeables.map { it.width }, constraints.maxWidth, overflowButtonWidth, spacing)
++            visibleBookmarksCount(
++                itemWidths = placeables.map { it.width },
++                availableWidth = constraints.maxWidth,
++                overflowButtonWidth = overflowButtonWidth,
++                spacing = spacing,
++                hasMoreItems = overflow,
++            )
 +        val overflowButton =
-+            if (count < items.size) {
++            if (overflow || count < items.size) {
 +                subcompose(OverflowButtonSlot) { OverflowButton(items.drop(count), isPrivate, actions) }
 +                    .first()
 +                    .measure(Constraints.fixed(overflowButtonWidth, ItemHeight.roundToPx()))
@@ -590,10 +611,10 @@ index 00000000000..b18813a123e
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarFeature.kt
 new file mode 100644
-index 00000000000..a48dad233e2
+index 00000000..374e780e
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/BookmarksBarFeature.kt
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,264 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -608,6 +629,7 @@ index 00000000000..a48dad233e2
 +import androidx.compose.runtime.LaunchedEffect
 +import androidx.compose.runtime.collectAsState
 +import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.core.content.edit
 +import androidx.lifecycle.Lifecycle
@@ -760,15 +782,19 @@ index 00000000000..a48dad233e2
 +        val folder by toolbarFolder.collectAsState()
 +        val mode by context.components.appStore.observeAsComposableState { it.mode }
 +
-+        BookmarksBar(
-+            folder = folder,
-+            isPrivate = mode.isPrivate,
-+            actions =
++        val actions =
++            remember(context, isHomepage) {
 +                BookmarksBarActions(
 +                    onOpen = { bookmark, opening -> open(context, bookmark, opening, isHomepage) },
 +                    onEdit = { edit(context, it) },
 +                    onDelete = { delete(context, it) },
-+                ),
++                )
++            }
++
++        BookmarksBar(
++            folder = folder,
++            isPrivate = mode.isPrivate,
++            actions = actions,
 +        )
 +    }
 +
@@ -855,7 +881,7 @@ index 00000000000..a48dad233e2
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/bookmarks_bar_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/bookmarks_bar_strings.xml
 new file mode 100644
-index 00000000000..eba78ed2f5d
+index 00000000..eba78ed2
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/bookmarks_bar_strings.xml
 @@ -0,0 +1,17 @@
@@ -878,7 +904,7 @@ index 00000000000..eba78ed2f5d
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/bookmarks_bar_strings.xml b/mobile/android/fenix/app/src/main/res/values/bookmarks_bar_strings.xml
 new file mode 100644
-index 00000000000..dddd51c9ccf
+index 00000000..dddd51c9
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/bookmarks_bar_strings.xml
 @@ -0,0 +1,30 @@
@@ -914,10 +940,10 @@ index 00000000000..dddd51c9ccf
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/BookmarksBarTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/BookmarksBarTest.kt
 new file mode 100644
-index 00000000000..d2ca969a11e
+index 00000000..b7212c13
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/BookmarksBarTest.kt
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,91 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -969,6 +995,17 @@ index 00000000000..d2ca969a11e
 +        assertEquals(2, visibleBookmarksCount(listOf(20, 20, 30, 10), 80, overflowButtonWidth = 10, spacing = 5))
 +        // Not even the first one fits.
 +        assertEquals(0, visibleBookmarksCount(listOf(80, 10), 85, overflowButtonWidth = 40, spacing = 5))
++        // Measured items fit on their own, but more unmeasured items overflow.
++        assertEquals(
++            1,
++            visibleBookmarksCount(
++                listOf(30, 30),
++                100,
++                overflowButtonWidth = 40,
++                spacing = 5,
++                hasMoreItems = true,
++            ),
++        )
 +    }
 +
 +    @Test

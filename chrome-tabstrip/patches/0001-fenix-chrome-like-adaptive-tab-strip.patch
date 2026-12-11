@@ -73,10 +73,10 @@ index 7da500bd..0e63b5ba 100644
      final override fun recreate() {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
 new file mode 100644
-index 00000000..5e2b6a44
+index 00000000..e1b4dcae
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,229 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -171,6 +171,24 @@ index 00000000..5e2b6a44
 +            is DefaultDesktopModeAction.DesktopModeUpdated,
 +            is TabListAction.RestoreAction,
 +            -> updateTabs(store)
++            is TabListAction.RemoveTabAction -> {
++                tabsToReload.remove(action.tabId)
++                tabsWithOwnDesktopMode.remove(action.tabId)
++            }
++            is TabListAction.RemoveTabsAction -> {
++                action.tabIds.forEach {
++                    tabsToReload.remove(it)
++                    tabsWithOwnDesktopMode.remove(it)
++                }
++            }
++            is TabListAction.RemoveAllTabsAction,
++            TabListAction.RemoveAllNormalTabsAction,
++            TabListAction.RemoveAllPrivateTabsAction,
++            -> {
++                val openTabIds = store.state.tabs.mapTo(HashSet()) { it.id }
++                tabsToReload.keys.retainAll(openTabIds)
++                tabsWithOwnDesktopMode.retainAll(openTabIds)
++            }
 +            else -> Unit
 +        }
 +
@@ -505,10 +523,10 @@ index 00000000..e4b7639c
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 new file mode 100644
-index 00000000..63262fea
+index 00000000..789bea63
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,736 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -557,10 +575,10 @@ index 00000000..63262fea
 +import androidx.compose.runtime.setValue
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.CacheDrawScope
 +import androidx.compose.ui.draw.clip
 +import androidx.compose.ui.draw.clipToBounds
-+import androidx.compose.ui.draw.drawBehind
-+import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.draw.drawWithCache
 +import androidx.compose.ui.geometry.Offset
 +import androidx.compose.ui.geometry.Rect
 +import androidx.compose.ui.graphics.BlendMode
@@ -856,8 +874,11 @@ index 00000000..63262fea
 +        if (state.tabs.isNotEmpty()) {
 +            // When a new tab is added, scroll to the end of the list. This acts on state changes so it also works
 +            // for tabs opened from any other place, e.g. the tabs tray or a link.
-+            LaunchedEffect(state.tabs.last().id) {
-+                listState.scrollToItem(state.tabs.lastIndex)
++            val lastTabId = state.tabs.last().id
++            LaunchedEffect(lastTabId) {
++                if (lastTabId in newTabIds) {
++                    listState.scrollToItem(state.tabs.lastIndex)
++                }
 +            }
 +
 +            // When a tab is selected, scroll to it if it isn't fully visible.
@@ -921,7 +942,11 @@ index 00000000..63262fea
 +    val slideOut = remember { Animatable(0f) }
 +    var isClosing by remember { mutableStateOf(false) }
 +    val scope = rememberCoroutineScope()
-+    LaunchedEffect(Unit) { slideIn.animateTo(0f, tween(TAB_ANIMATION_MS)) }
++    LaunchedEffect(Unit) {
++        if (slideIn.value > 0f) {
++            slideIn.animateTo(0f, tween(TAB_ANIMATION_MS))
++        }
++    }
 +
 +    val closeTab: () -> Unit = {
 +        if (!isClosing) {
@@ -947,21 +972,24 @@ index 00000000..63262fea
 +                    translationY = maxOf(slideIn.value, slideOut.value) * size.height
 +                    alpha = 1f - slideOut.value
 +                }
-+                .drawBehind {
-+                    if (showEndDivider) {
-+                        drawEndDivider(color = dividerColor)
-+                    }
-+                    if (folioAlpha > 0f) {
-+                        drawPath(
-+                            path =
-+                                folioPath(
-+                                    top = tabTopMargin.toPx(),
-+                                    cornerRadius = folioCornerRadius.toPx(),
-+                                    footRadius = folioFootRadius.toPx(),
-+                                ),
-+                            color = folioColor,
-+                            alpha = folioAlpha,
++                .drawWithCache {
++                    val path =
++                        folioPath(
++                            top = tabTopMargin.toPx(),
++                            cornerRadius = folioCornerRadius.toPx(),
++                            footRadius = folioFootRadius.toPx(),
 +                        )
++                    onDrawBehind {
++                        if (showEndDivider) {
++                            drawEndDivider(color = dividerColor)
++                        }
++                        if (folioAlpha > 0f) {
++                            drawPath(
++                                path = path,
++                                color = folioColor,
++                                alpha = folioAlpha,
++                            )
++                        }
 +                    }
 +                },
 +    ) {
@@ -1148,7 +1176,7 @@ index 00000000..63262fea
 + * Builds the "folio" shape of the selected tab: rounded top corners and concave feet at the bottom that blend the tab
 + * into the toolbar below it. The feet are drawn outside of the tab bounds.
 + */
-+private fun DrawScope.folioPath(
++private fun CacheDrawScope.folioPath(
 +    top: Float,
 +    cornerRadius: Float,
 +    footRadius: Float,
@@ -1214,8 +1242,7 @@ index 00000000..63262fea
 +    fadeLeft: Boolean,
 +): Modifier =
 +    graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-+        .drawWithContent {
-+            drawContent()
++        .drawWithCache {
 +            val fade = fadeWidth.toPx().coerceAtMost(size.width)
 +            val brush =
 +                if (fadeLeft) {
@@ -1231,7 +1258,10 @@ index 00000000..63262fea
 +                        endX = size.width,
 +                    )
 +                }
-+            drawRect(brush = brush, blendMode = BlendMode.DstIn)
++            onDrawWithContent {
++                drawContent()
++                drawRect(brush = brush, blendMode = BlendMode.DstIn)
++            }
 +        }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 index 71907d12..22c53525 100644
@@ -1442,10 +1472,10 @@ index 99a74bff..5378a451 100644
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 new file mode 100644
-index 00000000..878e7d62
+index 00000000..9b651ec3
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,463 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1472,8 +1502,10 @@ index 00000000..878e7d62
 +import androidx.lifecycle.lifecycleScope
 +import androidx.lifecycle.withResumed
 +import com.google.android.material.dialog.MaterialAlertDialogBuilder
++import kotlinx.coroutines.CancellationException
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.Job
++import kotlinx.coroutines.NonCancellable
 +import kotlinx.coroutines.currentCoroutineContext
 +import kotlinx.coroutines.ensureActive
 +import kotlinx.coroutines.launch
@@ -1486,6 +1518,7 @@ index 00000000..878e7d62
 +import java.io.IOException
 +import java.net.HttpURLConnection
 +import java.net.URL
++import java.util.concurrent.atomic.AtomicBoolean
 +
 +/**
 + * Where the GitHub Releases of the patch publish the description of the latest release (see [SelfUpdateInfo]). A fork
@@ -1641,16 +1674,18 @@ index 00000000..878e7d62
 +
 +    /** Looks for an update right away (e.g. from the settings) and tells the user what was found. */
 +    fun checkNow() {
-+        Toast.makeText(activity, R.string.self_update_checking, Toast.LENGTH_SHORT).show()
-+        activity.lifecycleScope.launch {
-+            val appName = activity.getString(R.string.app_name)
-+            when (val result = check()) {
-+                is CheckResult.Available -> activity.withResumed { askToUpdate(result.update) }
-+                CheckResult.UpToDate -> showToast(activity.getString(R.string.self_update_up_to_date, appName))
-+                CheckResult.NotUpdatable -> showToast(activity.getString(R.string.self_update_not_available, appName))
-+                CheckResult.Failed -> showToast(activity.getString(R.string.self_update_check_failed))
++        if (job?.isActive == true) return
++        Toast.makeText(activity.applicationContext, R.string.self_update_checking, Toast.LENGTH_SHORT).show()
++        job =
++            activity.lifecycleScope.launch {
++                val appName = activity.getString(R.string.app_name)
++                when (val result = check()) {
++                    is CheckResult.Available -> activity.withResumed { askToUpdate(result.update) }
++                    CheckResult.UpToDate -> showToast(activity.getString(R.string.self_update_up_to_date, appName))
++                    CheckResult.NotUpdatable -> showToast(activity.getString(R.string.self_update_not_available, appName))
++                    CheckResult.Failed -> showToast(activity.getString(R.string.self_update_check_failed))
++                }
 +            }
-+        }
 +    }
 +
 +    private sealed interface CheckResult {
@@ -1666,8 +1701,10 @@ index 00000000..878e7d62
 +
 +    private suspend fun check(): CheckResult =
 +        withContext(Dispatchers.IO) {
-+            // Drop the APK of a previous update, installed or not.
-+            File(activity.cacheDir, UPDATE_DIRECTORY).deleteRecursively()
++            // Drop the APK of a previous update, unless a download is currently running.
++            if (!isDownloading.get()) {
++                File(activity.cacheDir, UPDATE_DIRECTORY).deleteRecursively()
++            }
 +            val json =
 +                try {
 +                    readText(updateInfoUrl)
@@ -1697,7 +1734,7 @@ index 00000000..878e7d62
 +        )
 +
 +    private fun showToast(message: String) {
-+        Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
++        Toast.makeText(activity.applicationContext, message, Toast.LENGTH_LONG).show()
 +    }
 +
 +    private fun installedPackageInfo(): PackageInfo? =
@@ -1731,6 +1768,8 @@ index 00000000..878e7d62
 +    }
 +
 +    private fun downloadAndInstall(update: SelfUpdateInfo) {
++        if (!isDownloading.compareAndSet(false, true)) return
++
 +        val progressBar =
 +            ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
 +                isIndeterminate = true
@@ -1752,40 +1791,51 @@ index 00000000..878e7d62
 +                .show()
 +
 +        val apk = File(File(activity.cacheDir, UPDATE_DIRECTORY), "firefox-${displayVersion(update.versionName)}.apk")
-+        val job =
++        download =
 +            activity.lifecycleScope.launch {
-+                val isDownloaded =
-+                    withContext(Dispatchers.IO) {
-+                        try {
-+                            downloadFile(update.apkUrl, apk) { percent ->
-+                                activity.runOnUiThread {
-+                                    progressBar.isIndeterminate = false
-+                                    progressBar.progress = percent
++                var installStarted = false
++                try {
++                    val isDownloaded =
++                        withContext(Dispatchers.IO) {
++                            try {
++                                downloadFile(update.apkUrl, apk) { percent ->
++                                    activity.runOnUiThread {
++                                        progressBar.isIndeterminate = false
++                                        progressBar.progress = percent
++                                    }
 +                                }
++                                isExpectedApk(apk, update)
++                            } catch (e: CancellationException) {
++                                apk.delete()
++                                throw e
++                            } catch (e: IOException) {
++                                logger.warn("Can't download the update", e)
++                                false
 +                            }
-+                            isExpectedApk(apk, update)
-+                        } catch (e: IOException) {
-+                            logger.warn("Can't download the update", e)
-+                            false
 +                        }
++                    if (!activity.isDestroyed && dialog.isShowing) {
++                        dialog.dismiss()
 +                    }
-+                dialog.dismiss()
-+                if (isDownloaded) {
-+                    // The package installer can only be opened while the app is visible.
-+                    activity.withResumed { install(apk) }
-+                } else {
-+                    apk.delete()
-+                    Toast.makeText(activity, R.string.self_update_failed, Toast.LENGTH_LONG).show()
++                    if (isDownloaded) {
++                        // The package installer can only be opened while the app is visible.
++                        activity.withResumed {
++                            installStarted = true
++                            install(apk)
++                        }
++                    } else {
++                        withContext(Dispatchers.IO) { apk.delete() }
++                        Toast.makeText(activity.applicationContext, R.string.self_update_failed, Toast.LENGTH_LONG).show()
++                    }
++                } finally {
++                    isDownloading.set(false)
++                    if (!activity.isDestroyed && dialog.isShowing) {
++                        dialog.dismiss()
++                    }
++                    if (!installStarted) {
++                        withContext(NonCancellable + Dispatchers.IO) { apk.delete() }
++                    }
 +                }
 +            }
-+        download = job
-+        job.invokeOnCompletion { cause ->
-+            // Cancelled by the user, or the activity was destroyed.
-+            if (cause != null) {
-+                dialog.dismiss()
-+                apk.delete()
-+            }
-+        }
 +    }
 +
 +    /** Whether [apk] is the complete APK described by [update]. */
@@ -1815,7 +1865,7 @@ index 00000000..878e7d62
 +            activity.startActivity(intent)
 +        } catch (e: ActivityNotFoundException) {
 +            logger.warn("No package installer", e)
-+            Toast.makeText(activity, R.string.self_update_failed, Toast.LENGTH_LONG).show()
++            Toast.makeText(activity.applicationContext, R.string.self_update_failed, Toast.LENGTH_LONG).show()
 +        }
 +    }
 +
@@ -1832,8 +1882,16 @@ index 00000000..878e7d62
 +        val connection = openConnection(url)
 +        try {
 +            if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-+            val text = connection.inputStream.bufferedReader().use { it.readText() }
-+            return text.takeIf { it.length <= MAX_UPDATE_INFO_LENGTH }
++            return connection.inputStream.bufferedReader().use { reader ->
++                val buffer = CharArray(MAX_UPDATE_INFO_LENGTH + 1)
++                var total = 0
++                while (total < buffer.size) {
++                    val read = reader.read(buffer, total, buffer.size - total)
++                    if (read < 0) break
++                    total += read
++                }
++                if (total > MAX_UPDATE_INFO_LENGTH) null else String(buffer, 0, total)
++            }
 +        } finally {
 +            connection.disconnect()
 +        }
@@ -1875,6 +1933,10 @@ index 00000000..878e7d62
 +        } finally {
 +            connection.disconnect()
 +        }
++    }
++
++    companion object {
++        private val isDownloading = AtomicBoolean(false)
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
@@ -2145,10 +2207,10 @@ index 00000000..fef279ff
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 new file mode 100644
-index 00000000..a5d51722
+index 00000000..3e52e4e9
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
-@@ -0,0 +1,381 @@
+@@ -0,0 +1,431 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2503,6 +2565,56 @@ index 00000000..a5d51722
 +            testDispatcher.scheduler.advanceUntilIdle()
 +
 +            assertTrue(store.state.desktopMode)
++        }
++
++    @Test
++    fun `GIVEN a closed tab with a pending reload or own desktop mode WHEN removed THEN it is forgotten`() =
++        runTest(testDispatcher) {
++            isLargeWindow.value = true
++            val backgroundSession: EngineSession = mockk(relaxed = true)
++            val store =
++                createStore(
++                    tabs =
++                        listOf(
++                            createTab("https://a.com", id = "a", desktopMode = true),
++                            createTab("https://b.com", id = "b", desktopMode = true, engineSession = backgroundSession),
++                            createTab("https://c.com", id = "c", desktopMode = true),
++                        ),
++                    selectedTabId = "a",
++                )
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            // Tab "b" gets a pending reload; tab "c" gets its own desktop mode.
++            isLargeWindow.value = false
++            testDispatcher.scheduler.advanceUntilIdle()
++            store.dispatch(EngineAction.ToggleDesktopModeAction("c", enable = true))
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            // Remove "b" and "c".
++            store.dispatch(TabListAction.RemoveTabAction("b"))
++            store.dispatch(TabListAction.RemoveTabAction("c"))
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            // Re-adding a tab with the same id shouldn't trigger the stale reload or keep the old override.
++            val newSessionB: EngineSession = mockk(relaxed = true)
++            store.dispatch(
++                TabListAction.AddTabAction(
++                    createTab("https://b2.com", id = "b", desktopMode = false, engineSession = newSessionB),
++                    select = true,
++                ),
++            )
++            store.dispatch(
++                TabListAction.AddTabAction(
++                    createTab("https://c2.com", id = "c", desktopMode = false),
++                    select = false,
++                ),
++            )
++            testDispatcher.scheduler.advanceUntilIdle()
++            verify(exactly = 0) { newSessionB.toggleDesktopMode(any(), reload = true) }
++
++            isLargeWindow.value = true
++            testDispatcher.scheduler.advanceUntilIdle()
++            assertTrue(store.desktopModeOf("c"))
 +        }
 +
 +    private fun createStore(

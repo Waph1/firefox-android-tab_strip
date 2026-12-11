@@ -201,7 +201,7 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
     azzerare lo zoom di tutti i siti.
   - **Zoom per sito**, ricordato per ogni sito; nelle schede private vale solo finché restano aperte.
   - Si cambia dal menu ⋮, con la riga **Zoom − 110% +** (toccando la percentuale si torna allo zoom predefinito), o
-    con **Ctrl + / Ctrl − / Ctrl 0**, che mostrano per un attimo il nuovo zoom.
+    con **Ctrl + / Ctrl − / Ctrl 0** (elencate anche nella schermata delle scorciatoie **Meta+/**), che mostrano per un attimo il nuovo zoom.
   - Chiudendo il telefono le pagine tornano al 100%; riaprendolo torna lo zoom scelto, al volo.
 
   GeckoView non offre lo zoom delle pagine di Firefox per computer: lo applica un'estensione interna e invisibile
@@ -268,17 +268,18 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
     aperti da altre app. I link dentro le pagine restano come sono.
   - Prima di riprovare Firefox controlla che `www.sito.it` esista: per un sito che non esiste resta l'errore
     originale. Non riprova per i sottodomini (ad es. `negozio.sito.it`), gli indirizzi IP o con una porta, né una
-    seconda volta se fallisce anche l'indirizzo con «www.».
+    seconda volta se fallisce anche l'indirizzo con «www.». Per riservatezza, non usa il DNS di sistema nelle schede
+    private né quando DNS-over-HTTPS è impostato su protezione massima.
 
 ## Versione di Firefox
 
 La patch segue le **versioni stabili** di Firefox per Android: gli script scaricano automaticamente l'ultima
-versione stabile pubblicata, cioè il tag `FIREFOX-ANDROID_<versione>_RELEASE` più recente (oggi **160.0**), che è
+versione stabile pubblicata, cioè il tag `FIREFOX-ANDROID_<versione>_RELEASE` più recente (oggi **162.0**), che è
 esattamente il codice da cui Mozilla compila Firefox per il Play Store. Il file [`UPSTREAM_BASE`](UPSTREAM_BASE)
 indica il commit di Firefox su cui la patch è stata verificata l'ultima volta.
 
 Per provare un'altra versione basta la variabile `FIREFOX_VERSION`: `beta`, `main` (Nightly) o un tag preciso, ad es.
-`FIREFOX_VERSION=FIREFOX-ANDROID_160_0_RELEASE chrome-tabstrip/scripts/fetch-firefox.sh ~/firefox`.
+`FIREFOX_VERSION=FIREFOX-ANDROID_162_0_RELEASE chrome-tabstrip/scripts/fetch-firefox.sh ~/firefox`.
 
 ## Patch obbligatorie e facoltative
 
@@ -381,14 +382,14 @@ chrome-tabstrip/scripts/build.sh ~/firefox          # ricompila
 Per verificare senza modificare nulla: `chrome-tabstrip/scripts/apply.sh ~/firefox --check` (le obbligatorie, ogni
 facoltativa da sola sopra le obbligatorie, e tutte insieme).
 
-Per eseguire i test unitari della patch (dopo `build.sh`):
+Per eseguire i test unitari della patch (dopo `build.sh`, oppure con `chrome-tabstrip/scripts/ci-test.sh ~/firefox`):
 
 ```bash
 cd ~/firefox
 MOZCONFIG=$PWD/mozconfig-chrome-tabstrip ./mach gradle fenix:testDebugUnitTest \
     --tests 'org.mozilla.fenix.browser.tabstrip.*' --tests 'org.mozilla.fenix.browser.desktopmode.*' \
-    --tests 'org.mozilla.fenix.theme.StatusBarColorManagerTest' --tests 'org.mozilla.fenix.selfupdate.*' \
-    --tests 'org.mozilla.fenix.patchfeatures.*'
+    --tests 'org.mozilla.fenix.selfupdate.*' --tests 'org.mozilla.fenix.patchfeatures.*' \
+    --tests 'org.mozilla.fenix.ext.BaseBrowserFragmentTest'
 ```
 
 ## Automazione con GitHub Actions
@@ -397,6 +398,7 @@ Il workflow [`.github/workflows/chrome-tabstrip.yml`](../.github/workflows/chrom
 
 - **ogni giorno** controlla l'ultima versione stabile di Firefox per Android: se una patch obbligatoria non si
   applica più, GitHub ti avvisa via e-mail; altrimenti, se quella versione non è ancora nelle Release, compila l'APK
+  (riutilizzando la cache di Gradle tra una compilazione e l'altra), esegue i test unitari delle patch (`ci-test.sh`)
   e lo pubblica insieme a `update.json` (versione, firma e indirizzo dell'APK, funzioni incluse e mancanti, letti da
   Firefox per aggiornarsi);
 - le patch **facoltative** che non si applicano vengono saltate; se una non compila, `ci-build.sh` risale dagli
@@ -410,9 +412,9 @@ Il workflow [`.github/workflows/chrome-tabstrip.yml`](../.github/workflows/chrom
   compilazione) superi quello dell'ultima Release, altrimenti l'app non lo proporrebbe come aggiornamento: due
   compilazioni nella stessa ora si fermano qui, e basta rilanciare il workflow un'ora dopo;
 - a ogni push che modifica le patch o gli script verifica che le patch si applichino;
-- a mano (**Actions → Chrome-like tab strip → Run workflow**) fa le stesse cose; con *mode = test* compila con una
-  chiave temporanea e allega l'APK all'esecuzione invece di pubblicarlo (utile per provare una versione diversa
-  con *version*, es. `beta`).
+- a mano (**Actions → Chrome-like tab strip → Run workflow**) fa le stesse cose (in *mode = release* accetta solo
+  *variant = release*); con *mode = test* compila con una chiave temporanea e allega l'APK all'esecuzione invece di
+  pubblicarlo (utile per provare una versione diversa con *version*, es. `beta`).
 
 GitHub esegue le attività pianificate solo dal ramo predefinito (`main`) e le sospende dopo 60 giorni senza
 modifiche al repository: in quel caso ti manda un'e-mail e basta riattivarle da **Actions**.
