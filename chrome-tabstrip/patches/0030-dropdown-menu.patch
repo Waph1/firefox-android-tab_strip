@@ -1,6 +1,6 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeature.kt
 new file mode 100644
-index 00000000000..084e930238e
+index 00000000..084e9302
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeature.kt
 @@ -0,0 +1,169 @@
@@ -175,7 +175,7 @@ index 00000000000..084e930238e
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeatureTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeatureTest.kt
 new file mode 100644
-index 00000000000..a9e2cd6a1b2
+index 00000000..667c2638
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/DropdownMenuFeatureTest.kt
 @@ -0,0 +1,101 @@
@@ -208,7 +208,7 @@ index 00000000000..a9e2cd6a1b2
 +    @After
 +    fun tearDown() {
 +        // Restore the default state shared by all the tests (see AdaptiveTabStripTest).
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 1000, screenHeightDp = 800)
++        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 800)
 +    }
 +
 +    private fun placement(
@@ -260,14 +260,14 @@ index 00000000000..a9e2cd6a1b2
 +
 +    @Test
 +    fun `GIVEN a small screen WHEN the menu is opened THEN it stays a bottom sheet`() {
-+        AdaptiveTabStrip.update(isTabletScreen = false, screenWidthDp = 411, screenHeightDp = 960)
++        AdaptiveTabStrip.update(screenWidthDp = 411, screenHeightDp = 960)
 +
 +        assertNull(DropdownMenuFeature.menuDialog(fragment, MenuAccessPoint.Browser))
 +    }
 +
 +    @Test
 +    fun `GIVEN a large screen WHEN the menu of a page or of the homepage is opened THEN it is a dropdown`() {
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 1000, screenHeightDp = 800)
++        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 800)
 +
 +        assertNotNull(DropdownMenuFeature.menuDialog(fragment, MenuAccessPoint.Browser))
 +        assertNotNull(DropdownMenuFeature.menuDialog(fragment, MenuAccessPoint.Home))
