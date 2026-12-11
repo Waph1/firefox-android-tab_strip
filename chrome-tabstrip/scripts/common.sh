@@ -135,10 +135,10 @@ prepare_three_way() {
         info "Scarico la versione di Firefox su cui sono state generate le patch, per il merge a 3 vie"
         git fetch -q --depth=1 origin "$base" 2>/dev/null || return 0
     fi
-    # In un clone «blobless» si scaricano solo i file toccati dalle patch, uno a uno.
+    # In un clone «blobless» si scaricano solo i file toccati dalle patch, in un solo batch.
     cat "$PATCHES_DIR"/*.patch | sed -n 's#^diff --git a/\(.*\) b/.*#\1#p' | sort -u | while IFS= read -r path; do
-        oid="$(git rev-parse -q --verify "$base:$path" 2>/dev/null)" && git cat-file -p "$oid" >/dev/null 2>&1 || true
-    done
+        git rev-parse -q --verify "$base:$path" 2>/dev/null || true
+    done | git cat-file --batch >/dev/null 2>&1 || true
     index="$(mktemp)"
     rm -f "$index"
     GIT_INDEX_FILE="$index" git read-tree "$base"

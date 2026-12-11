@@ -55,9 +55,11 @@ trap 'rm -f "$TMP_INDEX" "$TMP"' EXIT
 rm -f "$TMP_INDEX"
 GIT_INDEX_FILE="$TMP_INDEX" git read-tree HEAD
 for base in ${BASE[@]+"${BASE[@]}"}; do
-    GIT_INDEX_FILE="$TMP_INDEX" git apply --cached "$PATCHES_DIR/$base" 2>/dev/null ||
+    if ! GIT_INDEX_FILE="$TMP_INDEX" git apply --cached "$PATCHES_DIR/$base" 2>/dev/null; then
+        prepare_three_way
         GIT_INDEX_FILE="$TMP_INDEX" git apply --cached --3way "$PATCHES_DIR/$base" >/dev/null 2>&1 ||
-        die "$base non si applica al codice di Firefox: rigenerala prima di $PATCH"
+            die "$base non si applica al codice di Firefox: rigenerala prima di $PATCH"
+    fi
 done
 BASE_TREE="$(GIT_INDEX_FILE="$TMP_INDEX" git write-tree --missing-ok)"
 

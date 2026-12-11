@@ -4,9 +4,9 @@
 #
 # Uso: build.sh <cartella-firefox> [nightly|debug|release]
 #
-#   nightly (predefinito)  build ottimizzata, id app org.mozilla.fenix ("Firefox Nightly")
+#   release (predefinito)  build ottimizzata, id app org.mozilla.firefox (in conflitto con Firefox del Play Store)
+#   nightly                build ottimizzata, id app org.mozilla.fenix ("Firefox Nightly")
 #   debug                  build di debug, più lenta, id app org.mozilla.fenix.debug
-#   release                build ottimizzata, id app org.mozilla.firefox (in conflitto con Firefox del Play Store)
 #
 # Le build vengono firmate con la chiave di debug di Android (~/.android/debug.keystore): conserva quel file,
 # altrimenti le build successive non si installeranno sopra le precedenti.

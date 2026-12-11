@@ -127,6 +127,18 @@ jobs:
           chrome-tabstrip/scripts/fetch-firefox.sh "$WORK/firefox"
           echo "FX_VERSION=$(cat "$WORK/firefox/mobile/android/version.txt")" >> "$GITHUB_ENV"
 
+      - name: Cache dipendenze Gradle
+        if: ${{ steps.plan.outputs.build == 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.GRADLE_USER_HOME }}/caches/modules-2
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: gradle-v1-${{ env.FX_VERSION }}-${{ hashFiles('chrome-tabstrip/patches/series') }}
+          restore-keys: |
+            gradle-v1-${{ env.FX_VERSION }}-
+            gradle-v1-
+
       - name: Applica le patch
         if: ${{ steps.plan.outputs.build == 'true' }}
         run: chrome-tabstrip/scripts/apply.sh "$WORK/firefox" --best-effort
@@ -135,6 +147,10 @@ jobs:
         # Se una patch facoltativa non compila, la toglie e ricompila.
         if: ${{ steps.plan.outputs.build == 'true' }}
         run: chrome-tabstrip/scripts/ci-build.sh "$WORK/firefox" "$VARIANT"
+
+      - name: Esegui i test unitari delle patch
+        if: ${{ steps.plan.outputs.build == 'true' }}
+        run: chrome-tabstrip/scripts/ci-test.sh "$WORK/firefox"
 
       - name: Prepara l'APK
         if: ${{ steps.plan.outputs.build == 'true' }}

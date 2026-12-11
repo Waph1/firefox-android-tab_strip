@@ -128,18 +128,10 @@ index 96b3c8c8..8aa56a18 100644
              )
          }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-index 63262fea..b52d63a7 100644
+index 789bea63..5d2e80ad 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.padding
- import androidx.compose.foundation.layout.size
- import androidx.compose.foundation.layout.width
- import androidx.compose.foundation.lazy.LazyRow
--import androidx.compose.foundation.lazy.itemsIndexed
- import androidx.compose.foundation.lazy.rememberLazyListState
- import androidx.compose.foundation.selection.selectableGroup
- import androidx.compose.foundation.shape.CircleShape
-@@ -96,6 +95,10 @@ import org.mozilla.fenix.R
+@@ -96,6 +96,10 @@ import org.mozilla.fenix.R
  import org.mozilla.fenix.compose.Favicon
  import org.mozilla.fenix.compose.ext.isItemPartiallyVisible
  import org.mozilla.fenix.home.ui.getAttr
@@ -150,7 +142,7 @@ index 63262fea..b52d63a7 100644
  import org.mozilla.fenix.tabstray.browser.compose.ReorderableDragItemContainer
  import org.mozilla.fenix.tabstray.browser.compose.createListReorderState
  import org.mozilla.fenix.tabstray.browser.compose.detectListPressAndDrag
-@@ -168,7 +171,8 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
+@@ -168,7 +172,8 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
   *   the finger, then they resize;
   * - new tabs slide up into the strip and closed tabs slide down out of it;
   * - the new tab button follows the last tab and sticks to the end of the strip when tabs overflow;
@@ -160,7 +152,7 @@ index 63262fea..b52d63a7 100644
   *
   * @param state The [TabStripState] to render.
   * @param colors The [TabStripColors] to use.
-@@ -179,6 +183,7 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
+@@ -179,6 +184,7 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
   * @param onSelectedTabClick Invoked when a tab, or the browsing mode toggle, is clicked.
   * @param onMove Invoked when a tab is moved by dragging it.
   * @param onTabCounterClick Invoked when the tab counter is clicked.
@@ -168,7 +160,7 @@ index 63262fea..b52d63a7 100644
   */
  @Composable
  @Suppress("LongParameterList")
-@@ -192,6 +197,7 @@ internal fun ChromeStyleTabStripContent(
+@@ -192,6 +198,7 @@ internal fun ChromeStyleTabStripContent(
      onSelectedTabClick: (tabId: String, url: String) -> Unit,
      onMove: (tabId: String, targetId: String, placeAfter: Boolean) -> Unit,
      onTabCounterClick: () -> Unit,
@@ -176,7 +168,7 @@ index 63262fea..b52d63a7 100644
  ) {
      Row(
          modifier =
-@@ -213,6 +219,7 @@ internal fun ChromeStyleTabStripContent(
+@@ -213,6 +220,7 @@ internal fun ChromeStyleTabStripContent(
                  onCloseTabClick = onCloseTabClick,
                  onSelectedTabClick = onSelectedTabClick,
                  onMove = onMove,
@@ -184,7 +176,7 @@ index 63262fea..b52d63a7 100644
              )
  
              IconButton(onClick = onAddTabClick, contentDescription = stringResource(R.string.add_tab)) {
-@@ -253,15 +260,21 @@ private fun ChromeStyleTabsList(
+@@ -253,15 +261,22 @@ private fun ChromeStyleTabsList(
      onCloseTabClick: (id: String, isPrivate: Boolean) -> Unit,
      onSelectedTabClick: (tabId: String, url: String) -> Unit,
      onMove: (tabId: String, targetId: String, placeAfter: Boolean) -> Unit,
@@ -194,8 +186,9 @@ index 63262fea..b52d63a7 100644
          val listState = rememberLazyListState()
 -        val availableWidth = maxWidth - stripHorizontalPadding * 2
 +        // The optional features of the patch may hide tabs and add their own items, e.g. the labels of tab groups.
-+        val entries = PatchFeatureHooks.tabStripEntries(state.tabs.map { it.toTabStripTabInfo() })
-+        val tabsById = state.tabs.associateBy { it.id }
++        val tabInfos = remember(state.tabs) { state.tabs.map { it.toTabStripTabInfo() } }
++        val entries = PatchFeatureHooks.tabStripEntries(tabInfos)
++        val tabsById = remember(state.tabs) { state.tabs.associateBy { it.id } }
 +        val shownTabCount = entries.count { it is TabStripEntry.Tab }
 +        val itemsWidth = entries.fold(0.dp) { width, entry -> width + ((entry as? TabStripEntry.Item)?.width ?: 0.dp) }
 +        val availableWidth = maxWidth - stripHorizontalPadding * 2 - itemsWidth
@@ -209,7 +202,7 @@ index 63262fea..b52d63a7 100644
              }
  
          // Like Chrome, keep the tabs width for a moment after a tab is closed from the strip so that the close button
-@@ -281,6 +294,9 @@ private fun ChromeStyleTabsList(
+@@ -281,6 +296,9 @@ private fun ChromeStyleTabsList(
  
          val newTabIds = rememberNewTabIds(state.tabs)
  
@@ -219,7 +212,7 @@ index 63262fea..b52d63a7 100644
          val reorderState =
              createListReorderState(
                  listState = listState,
-@@ -291,12 +307,15 @@ private fun ChromeStyleTabsList(
+@@ -291,12 +309,15 @@ private fun ChromeStyleTabsList(
                          movedTab.index < adjacentTab.index,
                      )
                  },
@@ -236,11 +229,10 @@ index 63262fea..b52d63a7 100644
                      .detectListPressAndDrag(
                          reorderState = reorderState,
                          listState = listState,
-@@ -307,37 +326,48 @@ private fun ChromeStyleTabsList(
-             contentPadding = PaddingValues(horizontal = stripHorizontalPadding),
+@@ -308,36 +329,54 @@ private fun ChromeStyleTabsList(
              verticalAlignment = Alignment.Bottom,
          ) {
--            itemsIndexed(
+             itemsIndexed(
 -                items = state.tabs,
 -                key = { _, item -> item.id },
 -            ) { index, itemState ->
@@ -261,46 +253,7 @@ index 63262fea..b52d63a7 100644
 -                            if (state.tabs.lastOrNull()?.id != id) {
 -                                frozenTabWidth = targetTabWidth
 -                                closeCount++
-+            entries.forEachIndexed { index, entry ->
-+                when (entry) {
-+                    is TabStripEntry.Item -> item(key = entry.key) { entry.content() }
-+                    is TabStripEntry.Tab -> {
-+                        val itemState = tabsById.getValue(entry.id)
-+                        val nextTab = (entries.getOrNull(index + 1) as? TabStripEntry.Tab)?.let { tabsById[it.id] }
-+                        item(key = itemState.id) {
-+                            ReorderableDragItemContainer(
-+                                state = reorderState,
-+                                key = itemState.id,
-+                                position = index,
-+                            ) {
-+                                ChromeStyleTabItem(
-+                                    state = itemState,
-+                                    width = tabWidth,
-+                                    showCloseButton =
-+                                        itemState.isSelected || targetTabWidth >= minTabWidthForCloseButton,
-+                                    showEndDivider = nextTab != null && !itemState.isSelected && !nextTab.isSelected,
-+                                    isNewTab = itemState.id in newTabIds,
-+                                    backgroundColors = tabItemBackgroundColors,
-+                                    onCloseTabClick = { id, isPrivate ->
-+                                        if (state.tabs.lastOrNull()?.id != id) {
-+                                            frozenTabWidth = targetTabWidth
-+                                            closeCount++
-+                                        }
-+                                        onCloseTabClick(id, isPrivate)
-+                                    },
-+                                    onSelectedTabClick = onSelectedTabClick,
-+                                    isMenuShown = menuTabId == itemState.id,
-+                                    hasOtherTabs = state.tabs.size > 1,
-+                                    menuActions = tabMenuActions,
-+                                    onShowMenu = { menuTabId = itemState.id },
-+                                    onDismissMenu = { menuTabId = null },
-+                                    modifier =
-+                                        Modifier.thenConditional(
-+                                            modifier = Modifier.semantics { traversalIndex = -1f },
-+                                            predicate = { itemState.isSelected },
-+                                        ),
-+                                )
-                             }
+-                            }
 -                            onCloseTabClick(id, isPrivate)
 -                        },
 -                        onSelectedTabClick = onSelectedTabClick,
@@ -310,21 +263,69 @@ index 63262fea..b52d63a7 100644
 -                                predicate = { itemState.isSelected },
 -                            ),
 -                    )
++                items = entries,
++                key = { _, entry ->
++                    when (entry) {
++                        is TabStripEntry.Item -> entry.key
++                        is TabStripEntry.Tab -> entry.id
++                    }
++                },
++                contentType = { _, entry -> entry::class },
++            ) { index, entry ->
++                when (entry) {
++                    is TabStripEntry.Item -> entry.content()
++                    is TabStripEntry.Tab -> {
++                        val itemState = tabsById.getValue(entry.id)
++                        val nextTab = (entries.getOrNull(index + 1) as? TabStripEntry.Tab)?.let { tabsById[it.id] }
++                        ReorderableDragItemContainer(
++                            state = reorderState,
++                            key = itemState.id,
++                            position = index,
++                        ) {
++                            ChromeStyleTabItem(
++                                state = itemState,
++                                width = tabWidth,
++                                showCloseButton =
++                                    itemState.isSelected || targetTabWidth >= minTabWidthForCloseButton,
++                                showEndDivider = nextTab != null && !itemState.isSelected && !nextTab.isSelected,
++                                isNewTab = itemState.id in newTabIds,
++                                backgroundColors = tabItemBackgroundColors,
++                                onCloseTabClick = { id, isPrivate ->
++                                    if (state.tabs.lastOrNull()?.id != id) {
++                                        frozenTabWidth = targetTabWidth
++                                        closeCount++
++                                    }
++                                    onCloseTabClick(id, isPrivate)
++                                },
++                                onSelectedTabClick = onSelectedTabClick,
++                                isMenuShown = menuTabId == itemState.id,
++                                hasOtherTabs = state.tabs.size > 1,
++                                menuActions = tabMenuActions,
++                                onShowMenu = { menuTabId = itemState.id },
++                                onDismissMenu = { menuTabId = null },
++                                modifier =
++                                    Modifier.thenConditional(
++                                        modifier = Modifier.semantics { traversalIndex = -1f },
++                                        predicate = { itemState.isSelected },
++                                    ),
++                            )
 +                        }
 +                    }
                  }
              }
          }
-@@ -346,7 +376,7 @@ private fun ChromeStyleTabsList(
-             // When a new tab is added, scroll to the end of the list. This acts on state changes so it also works
+@@ -347,8 +386,8 @@ private fun ChromeStyleTabsList(
              // for tabs opened from any other place, e.g. the tabs tray or a link.
-             LaunchedEffect(state.tabs.last().id) {
--                listState.scrollToItem(state.tabs.lastIndex)
-+                if (entries.isNotEmpty()) listState.scrollToItem(entries.lastIndex)
+             val lastTabId = state.tabs.last().id
+             LaunchedEffect(lastTabId) {
+-                if (lastTabId in newTabIds) {
+-                    listState.scrollToItem(state.tabs.lastIndex)
++                if (lastTabId in newTabIds && entries.isNotEmpty()) {
++                    listState.scrollToItem(entries.lastIndex)
+                 }
              }
  
-             // When a tab is selected, scroll to it if it isn't fully visible.
-@@ -357,7 +387,8 @@ private fun ChromeStyleTabsList(
+@@ -360,7 +399,8 @@ private fun ChromeStyleTabsList(
                          listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == selectedTab.id }
  
                      if (selectedItemInfo == null || listState.isItemPartiallyVisible(selectedItemInfo)) {
@@ -334,7 +335,7 @@ index 63262fea..b52d63a7 100644
                      }
                  }
              }
-@@ -395,6 +426,11 @@ private fun ChromeStyleTabItem(
+@@ -398,6 +438,11 @@ private fun ChromeStyleTabItem(
      backgroundColors: TabStripColors.TabColors,
      onCloseTabClick: (id: String, isPrivate: Boolean) -> Unit,
      onSelectedTabClick: (id: String, url: String) -> Unit,
@@ -346,7 +347,7 @@ index 63262fea..b52d63a7 100644
      modifier: Modifier = Modifier,
  ) {
      val folioColor = backgroundColors.get(isActive = true)
-@@ -427,114 +463,132 @@ private fun ChromeStyleTabItem(
+@@ -434,117 +479,135 @@ private fun ChromeStyleTabItem(
  
      val closeTabLabel = stringResource(R.string.close_tab)
  
@@ -359,21 +360,24 @@ index 63262fea..b52d63a7 100644
 -                    translationY = maxOf(slideIn.value, slideOut.value) * size.height
 -                    alpha = 1f - slideOut.value
 -                }
--                .drawBehind {
--                    if (showEndDivider) {
--                        drawEndDivider(color = dividerColor)
--                    }
--                    if (folioAlpha > 0f) {
--                        drawPath(
--                            path =
--                                folioPath(
--                                    top = tabTopMargin.toPx(),
--                                    cornerRadius = folioCornerRadius.toPx(),
--                                    footRadius = folioFootRadius.toPx(),
--                                ),
--                            color = folioColor,
--                            alpha = folioAlpha,
+-                .drawWithCache {
+-                    val path =
+-                        folioPath(
+-                            top = tabTopMargin.toPx(),
+-                            cornerRadius = folioCornerRadius.toPx(),
+-                            footRadius = folioFootRadius.toPx(),
 -                        )
+-                    onDrawBehind {
+-                        if (showEndDivider) {
+-                            drawEndDivider(color = dividerColor)
+-                        }
+-                        if (folioAlpha > 0f) {
+-                            drawPath(
+-                                path = path,
+-                                color = folioColor,
+-                                alpha = folioAlpha,
+-                            )
+-                        }
 -                    }
 -                },
 +    // The optional features of the patch may add to the tab, e.g. for the mouse.
@@ -408,21 +412,24 @@ index 63262fea..b52d63a7 100644
                      }
 -                    .padding(start = tabContentStartPadding, end = tabContentEndPadding),
 -            verticalAlignment = Alignment.CenterVertically,
-+                    .drawBehind {
-+                        if (showEndDivider) {
-+                            drawEndDivider(color = dividerColor)
-+                        }
-+                        if (folioAlpha > 0f) {
-+                            drawPath(
-+                                path =
-+                                    folioPath(
-+                                        top = tabTopMargin.toPx(),
-+                                        cornerRadius = folioCornerRadius.toPx(),
-+                                        footRadius = folioFootRadius.toPx(),
-+                                    ),
-+                                color = folioColor,
-+                                alpha = folioAlpha,
++                    .drawWithCache {
++                        val path =
++                            folioPath(
++                                top = tabTopMargin.toPx(),
++                                cornerRadius = folioCornerRadius.toPx(),
++                                footRadius = folioFootRadius.toPx(),
 +                            )
++                        onDrawBehind {
++                            if (showEndDivider) {
++                                drawEndDivider(color = dividerColor)
++                            }
++                            if (folioAlpha > 0f) {
++                                drawPath(
++                                    path = path,
++                                    color = folioColor,
++                                    alpha = folioAlpha,
++                                )
++                            }
 +                        }
 +                    },
          ) {
@@ -568,9 +575,9 @@ index 63262fea..b52d63a7 100644
          }
      }
  }
-@@ -722,3 +776,5 @@ private fun Modifier.fadingEdge(
-                 }
-             drawRect(brush = brush, blendMode = BlendMode.DstIn)
+@@ -734,3 +797,5 @@ private fun Modifier.fadingEdge(
+                 drawRect(brush = brush, blendMode = BlendMode.DstIn)
+             }
          }
 +
 +private fun TabStripItem.toTabStripTabInfo() = TabStripTabInfo(id, title, url, isPrivate, isSelected)
@@ -1681,7 +1688,7 @@ index 00000000..2c1fdae5
 +        .show()
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
-index 878e7d62..3ca1758d 100644
+index 9b651ec3..b3fb9033 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 @@ -17,6 +17,7 @@ import android.widget.Toast
@@ -1692,7 +1699,7 @@ index 878e7d62..3ca1758d 100644
  import androidx.core.content.edit
  import androidx.core.content.pm.PackageInfoCompat
  import androidx.lifecycle.DefaultLifecycleObserver
-@@ -34,10 +35,14 @@ import mozilla.components.support.base.log.logger.Logger
+@@ -36,10 +37,14 @@ import mozilla.components.support.base.log.logger.Logger
  import org.json.JSONException
  import org.json.JSONObject
  import org.mozilla.fenix.R
@@ -1704,10 +1711,10 @@ index 878e7d62..3ca1758d 100644
  import java.net.HttpURLConnection
  import java.net.URL
 +import java.util.Locale
+ import java.util.concurrent.atomic.AtomicBoolean
  
  /**
-  * Where the GitHub Releases of the patch publish the description of the latest release (see [SelfUpdateInfo]). A fork
-@@ -55,6 +60,7 @@ private const val DIALOG_PADDING_DP = 24
+@@ -58,6 +63,7 @@ private const val DIALOG_PADDING_DP = 24
  
  private const val PREFERENCES_NAME = "chrome_tabstrip_self_update"
  private const val PREF_LAST_CHECK = "last_check"
@@ -1715,7 +1722,7 @@ index 878e7d62..3ca1758d 100644
  
  // In the cache directory, which the app file provider shares (see res/xml/file_paths.xml).
  private const val UPDATE_DIRECTORY = "self-update"
-@@ -68,6 +74,8 @@ private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+@@ -71,6 +77,8 @@ private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
   * @property versionCode The Android version code of the published APK.
   * @property apkUrl Where to download the APK from.
   * @property signingCertSha256 The SHA-256 digest of the certificate the APK is signed with, in lowercase hexadecimal.
@@ -1724,7 +1731,7 @@ index 878e7d62..3ca1758d 100644
   */
  data class SelfUpdateInfo(
      val packageName: String,
-@@ -75,6 +83,7 @@ data class SelfUpdateInfo(
+@@ -78,6 +86,7 @@ data class SelfUpdateInfo(
      val versionCode: Long,
      val apkUrl: String,
      val signingCertSha256: String,
@@ -1732,7 +1739,7 @@ index 878e7d62..3ca1758d 100644
  ) {
      /**
       * Whether Android can install this release on top of the installed app: same app, signed with the same key.
-@@ -122,6 +131,7 @@ data class SelfUpdateInfo(
+@@ -125,6 +134,7 @@ data class SelfUpdateInfo(
                          versionCode = info.getLong("versionCode"),
                          apkUrl = apkUrl,
                          signingCertSha256 = certificate,
@@ -1740,7 +1747,7 @@ index 878e7d62..3ca1758d 100644
                      )
                  }
              } catch (e: JSONException) {
-@@ -158,6 +168,9 @@ internal fun isCheckDue(
+@@ -161,6 +171,9 @@ internal fun isCheckDue(
   * update: the APK is then downloaded and handed over to the Android package installer, which asks for a last
   * confirmation (and, the first time, to allow Firefox to install apps).
   *
@@ -1750,7 +1757,7 @@ index 878e7d62..3ca1758d 100644
   * Builds that can't be updated from the releases (local builds signed with another key, other variants like Nightly or
   * debug) are never offered an update. The user can also look for an update right away (see [checkNow]).
   *
-@@ -185,7 +198,9 @@ class SelfUpdater(
+@@ -188,7 +201,9 @@ class SelfUpdater(
          job =
              activity.lifecycleScope.launch {
                  val result = check()
@@ -1761,7 +1768,7 @@ index 878e7d62..3ca1758d 100644
                      activity.withResumed { askToUpdate(result.update) }
                  }
              }
-@@ -265,23 +280,48 @@ class SelfUpdater(
+@@ -272,23 +287,48 @@ class SelfUpdater(
          }
  
      private fun askToUpdate(update: SelfUpdateInfo) {
@@ -1816,8 +1823,8 @@ index 878e7d62..3ca1758d 100644
 +    }
 +
      private fun downloadAndInstall(update: SelfUpdateInfo) {
-         val progressBar =
-             ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
+         if (!isDownloading.compareAndSet(false, true)) return
+ 
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
 index 44a2c711..4028ea9f 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/settings/CustomizationFragment.kt
@@ -1942,10 +1949,10 @@ index 00000000..ab8ad0fe
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt
 new file mode 100644
-index 00000000..c426113b
+index 00000000..97ebe250
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenuTest.kt
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2007,7 +2014,8 @@ index 00000000..c426113b
 +    fun `GIVEN the only tab of the strip WHEN its menu is built THEN the other tabs can't be closed`() {
 +        assertTrue(items(hasOtherTabs = true)[2].enabled)
 +        assertFalse(items(hasOtherTabs = false)[2].enabled)
-+    }}
++    }
++}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/CustomizationPreferencesTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/CustomizationPreferencesTest.kt
 new file mode 100644
 index 00000000..6a306e57

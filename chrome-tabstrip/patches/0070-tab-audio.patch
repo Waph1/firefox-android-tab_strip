@@ -1,6 +1,6 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudio.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudio.kt
 new file mode 100644
-index 00000000000..34802efee4b
+index 00000000..34802efe
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudio.kt
 @@ -0,0 +1,36 @@
@@ -42,10 +42,10 @@ index 00000000000..34802efee4b
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudioFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudioFeature.kt
 new file mode 100644
-index 00000000000..338da666f2a
+index 00000000..b8605de0
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/TabAudioFeature.kt
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,128 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -59,7 +59,9 @@ index 00000000000..338da666f2a
 +import androidx.compose.material3.Icon
 +import androidx.compose.material3.MaterialTheme
 +import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
 +import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.draw.clip
@@ -71,12 +73,16 @@ index 00000000000..338da666f2a
 +import androidx.compose.ui.semantics.role
 +import androidx.compose.ui.semantics.semantics
 +import androidx.compose.ui.unit.dp
++import kotlinx.coroutines.MainScope
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.launch
 +import mozilla.components.browser.state.selector.findTab
 +import mozilla.components.browser.state.state.MediaSessionState
 +import mozilla.components.browser.state.store.BrowserStore
 +import mozilla.components.compose.base.menu.MenuItem
 +import mozilla.components.compose.base.text.Text
-+import mozilla.components.lib.state.ext.observeAsComposableState
 +import mozilla.components.ui.icons.R as iconsR
 +import org.mozilla.fenix.HomeActivity
 +import org.mozilla.fenix.R
@@ -94,18 +100,38 @@ index 00000000000..338da666f2a
 + * sounds of a page without them (e.g. some games) don't show the icon.
 + */
 +object TabAudioFeature : PatchFeatureHooks {
++    private val scope = MainScope()
++    private val tabAudioStates = MutableStateFlow<Map<String, TabAudioState>>(emptyMap())
 +    private var store: BrowserStore? = null
 +
 +    override fun onActivityCreated(activity: HomeActivity) {
-+        store = activity.components.core.store
++        if (this.store != null) return
++        val store = activity.components.core.store
++        this.store = store
++        scope.launch {
++            store.stateFlow
++                .map { state ->
++                    buildMap {
++                        for (tab in state.tabs) {
++                            val audio = tab.mediaSessionState?.let { tabAudioState(it.playbackState, it.muted) }
++                            if (audio != null && audio != TabAudioState.NONE) {
++                                put(tab.id, audio)
++                            }
++                        }
++                    }
++                }
++                .distinctUntilChanged()
++                .collect { tabAudioStates.value = it }
++        }
 +    }
 +
 +    @Composable
 +    override fun TabStripTabIcons(tab: TabStripTabInfo) {
 +        val store = LocalContext.current.components.core.store
-+        val audioState by store.observeAsComposableState { state ->
-+            state.findTab(tab.id)?.mediaSessionState.let { tabAudioState(it?.playbackState, it?.muted == true) }
-+        }
++        val audioState by
++            remember(tab.id) {
++                tabAudioStates.map { it[tab.id] ?: TabAudioState.NONE }.distinctUntilChanged()
++            }.collectAsState(initial = tabAudioStates.value[tab.id] ?: TabAudioState.NONE)
 +        if (audioState == TabAudioState.NONE) return
 +
 +        val isMuted = audioState == TabAudioState.MUTED
@@ -150,7 +176,7 @@ index 00000000000..338da666f2a
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/tab_audio_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/tab_audio_strings.xml
 new file mode 100644
-index 00000000000..bca1984e876
+index 00000000..bca1984e
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/tab_audio_strings.xml
 @@ -0,0 +1,8 @@
@@ -164,7 +190,7 @@ index 00000000000..bca1984e876
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/tab_audio_strings.xml b/mobile/android/fenix/app/src/main/res/values/tab_audio_strings.xml
 new file mode 100644
-index 00000000000..d83ce3f56fa
+index 00000000..d83ce3f5
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/tab_audio_strings.xml
 @@ -0,0 +1,11 @@
@@ -181,7 +207,7 @@ index 00000000000..d83ce3f56fa
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabAudioTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabAudioTest.kt
 new file mode 100644
-index 00000000000..c29be9bf0ac
+index 00000000..c29be9bf
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/TabAudioTest.kt
 @@ -0,0 +1,29 @@
