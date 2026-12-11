@@ -1,0 +1,2385 @@
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
+new file mode 100644
+index 00000000..5f2c2706
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
+@@ -0,0 +1,243 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.view.KeyEvent
++
++internal const val PRIMARY_WINDOW_ID = "primary"
++
++/**
++ * Outcome of launching `HomeActivity` when deciding whether to keep it as the primary window, reuse an existing
++ * primary window in the same task, or redirect into a new independent secondary window (e.g. Phone + DeX, split-screen
++ * second Firefox instance).
++ */
++internal enum class HomeLaunchAction {
++    KEEP_PRIMARY,
++    FORWARD_TO_PRIMARY_SAME_TASK,
++    OPEN_SECONDARY_WINDOW,
++}
++
++/**
++ * Decides how a `HomeActivity.onCreate` launch should be routed when Firefox uses `launchMode="standard"`.
++ *
++ * @param hasLivePrimary Whether another non-finishing `HomeActivity` instance is already alive.
++ * @param primaryTaskId Task ID of that live primary window, if known.
++ * @param currentTaskId Task ID of the incoming `HomeActivity` launch.
++ * @param isRecreating Whether Android is recreating the activity from saved instance state (e.g. rotation / fold).
++ */
++internal fun shouldRedirectHomeLaunch(
++    hasLivePrimary: Boolean,
++    primaryTaskId: Int?,
++    currentTaskId: Int,
++    isRecreating: Boolean,
++): HomeLaunchAction =
++    when {
++        !hasLivePrimary -> HomeLaunchAction.KEEP_PRIMARY
++        isRecreating && (primaryTaskId == null || primaryTaskId == currentTaskId) -> HomeLaunchAction.KEEP_PRIMARY
++        primaryTaskId == currentTaskId -> HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK
++        else -> HomeLaunchAction.OPEN_SECONDARY_WINDOW
++    }
++
++/**
++ * State of a secondary browser window.
++ *
++ * @property windowId Unique identifier of the secondary window instance.
++ * @property tabIds Ordered list of tab IDs currently owned by this window.
++ * @property selectedTabId Currently active tab ID displayed in this window, if any.
++ * @property isPrivateMode Active browsing mode shown in this window's chrome/tab strip.
++ */
++internal data class SecondaryWindowState(
++    val windowId: String,
++    val tabIds: List<String> = emptyList(),
++    val selectedTabId: String? = null,
++    val isPrivateMode: Boolean = false,
++)
++
++/**
++ * Deterministic in-memory registry tracking which tabs are owned by secondary browser windows so every tab belongs to at
++ * most one window at any moment. Prevents multiple `EngineView` instances from simultaneously acquiring the same
++ * `GeckoSession`.
++ */
++internal class MultiWindowStateRegistry {
++    private val windows = LinkedHashMap<String, SecondaryWindowState>()
++    private val tabOwners = HashMap<String, String>()
++
++    fun openWindow(
++        windowId: String,
++        isPrivate: Boolean = false,
++    ): SecondaryWindowState =
++        windows.getOrPut(windowId) { SecondaryWindowState(windowId = windowId, isPrivateMode = isPrivate) }
++
++    fun getWindow(windowId: String): SecondaryWindowState? = windows[windowId]
++
++    fun snapshot(): Map<String, SecondaryWindowState> = LinkedHashMap(windows)
++
++    fun allSecondaryTabIds(): Set<String> = HashSet(tabOwners.keys)
++
++    fun ownerWindowOf(tabId: String): String? = tabOwners[tabId]
++
++    fun isTabInSecondaryWindow(tabId: String): Boolean = tabId in tabOwners
++
++    fun claimTab(
++        windowId: String,
++        tabId: String,
++        select: Boolean = true,
++        isPrivate: Boolean? = null,
++    ) {
++        val previousOwner = tabOwners[tabId]
++        if (previousOwner != null && previousOwner != windowId) {
++            detachTabFromOwner(previousOwner, tabId)
++        }
++
++        val current = windows[windowId] ?: SecondaryWindowState(windowId = windowId)
++        val updatedIds = if (tabId in current.tabIds) current.tabIds else current.tabIds + tabId
++        val updatedSelected =
++            when {
++                select -> tabId
++                current.selectedTabId == null -> tabId
++                else -> current.selectedTabId
++            }
++        val updatedPrivate = isPrivate ?: current.isPrivateMode
++        windows[windowId] =
++            current.copy(
++                tabIds = updatedIds,
++                selectedTabId = updatedSelected,
++                isPrivateMode = updatedPrivate,
++            )
++        tabOwners[tabId] = windowId
++    }
++
++    fun releaseTabToPrimary(tabId: String): String? {
++        val owner = tabOwners.remove(tabId) ?: return null
++        detachTabFromOwner(owner, tabId)
++        return owner
++    }
++
++    fun removeTab(tabId: String): String? = releaseTabToPrimary(tabId)
++
++    fun pruneClosedTabs(existingTabIds: Set<String>): Boolean {
++        val stale = tabOwners.keys.filter { it !in existingTabIds }
++        if (stale.isEmpty()) return false
++        for (id in stale) {
++            removeTab(id)
++        }
++        return true
++    }
++
++    fun selectTab(
++        windowId: String,
++        tabId: String,
++        isPrivate: Boolean? = null,
++    ) {
++        val current = windows[windowId] ?: return
++        if (tabId !in current.tabIds) return
++        windows[windowId] =
++            current.copy(
++                selectedTabId = tabId,
++                isPrivateMode = isPrivate ?: current.isPrivateMode,
++            )
++    }
++
++    fun moveTab(
++        windowId: String,
++        tabId: String,
++        targetId: String,
++        placeAfter: Boolean,
++    ) {
++        if (tabId == targetId) return
++        val current = windows[windowId] ?: return
++        if (tabId !in current.tabIds || targetId !in current.tabIds) return
++
++        val mutable = current.tabIds.toMutableList()
++        mutable.remove(tabId)
++        val targetIndex = mutable.indexOf(targetId)
++        if (targetIndex < 0) return
++        val insertIndex = if (placeAfter) targetIndex + 1 else targetIndex
++        mutable.add(insertIndex.coerceIn(0, mutable.size), tabId)
++        windows[windowId] = current.copy(tabIds = mutable)
++    }
++
++    fun closeWindow(windowId: String): List<String> {
++        val removed = windows.remove(windowId) ?: return emptyList()
++        for (tabId in removed.tabIds) {
++            if (tabOwners[tabId] == windowId) {
++                tabOwners.remove(tabId)
++            }
++        }
++        return removed.tabIds
++    }
++
++    fun resolveFallbackPrimaryTabId(
++        allTabIds: List<String>,
++        preferredPrivate: Boolean,
++        isPrivate: (String) -> Boolean,
++    ): String? {
++        val primaryTabs = allTabIds.filterNot(::isTabInSecondaryWindow)
++        if (primaryTabs.isEmpty()) return null
++        return primaryTabs.firstOrNull { isPrivate(it) == preferredPrivate } ?: primaryTabs.lastOrNull()
++    }
++
++    private fun detachTabFromOwner(
++        ownerId: String,
++        tabId: String,
++    ) {
++        val ownerState = windows[ownerId] ?: return
++        val oldIndex = ownerState.tabIds.indexOf(tabId)
++        val remaining = ownerState.tabIds.filterNot { it == tabId }
++        val nextSelected =
++            if (ownerState.selectedTabId == tabId) {
++                when {
++                    remaining.isEmpty() -> null
++                    oldIndex >= 0 -> remaining[oldIndex.coerceAtMost(remaining.lastIndex)]
++                    else -> remaining.lastOrNull()
++                }
++            } else {
++                ownerState.selectedTabId
++            }
++        windows[ownerId] = ownerState.copy(tabIds = remaining, selectedTabId = nextSelected)
++    }
++}
++
++/** Returns whether `[keyCode]` + `[metaState]` represents `Ctrl+N` (open new window). */
++internal fun isNewWindowShortcut(
++    keyCode: Int,
++    metaState: Int,
++): Boolean {
++    if (keyCode != KeyEvent.KEYCODE_N) return false
++    val ctrl = (metaState and KeyEvent.META_CTRL_ON) != 0
++    val shift = (metaState and KeyEvent.META_SHIFT_ON) != 0
++    val alt = (metaState and KeyEvent.META_ALT_ON) != 0
++    val meta = (metaState and KeyEvent.META_META_ON) != 0
++    return ctrl && !shift && !alt && !meta
++}
++
++/**
++ * Resolves typed omnibox input into a URL or search query URL for secondary windows.
++ */
++internal fun resolveAddressInput(
++    input: String,
++    searchUrlBuilder: (String) -> String,
++): String {
++    val trimmed = input.trim()
++    if (trimmed.isEmpty()) return "about:home"
++    val lower = trimmed.lowercase()
++    if (
++        lower.startsWith("http://") ||
++        lower.startsWith("https://") ||
++        lower.startsWith("about:") ||
++        lower.startsWith("file:") ||
++        lower.startsWith("moz-extension:")
++    ) {
++        return trimmed
++    }
++    val looksLikeHost =
++        !trimmed.any(Char::isWhitespace) &&
++            (trimmed.contains('.') || lower.startsWith("localhost") || trimmed.startsWith("[::1]"))
++    return if (looksLikeHost) {
++        "https://$trimmed"
++    } else {
++        searchUrlBuilder(trimmed)
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
+new file mode 100644
+index 00000000..20ae831f
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
+@@ -0,0 +1,516 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.content.Context
++import android.content.ContextWrapper
++import android.content.Intent
++import android.os.Bundle
++import android.view.KeyEvent
++import android.view.KeyboardShortcutInfo
++import androidx.annotation.VisibleForTesting
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import java.lang.ref.WeakReference
++import java.util.WeakHashMap
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.launch
++import mozilla.components.browser.state.action.TabListAction
++import mozilla.components.browser.state.selector.findTab
++import mozilla.components.compose.base.menu.MenuItem
++import mozilla.components.compose.base.text.Text
++import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
++import mozilla.components.ui.icons.R as iconsR
++import org.mozilla.fenix.HomeActivity
++import org.mozilla.fenix.R
++import org.mozilla.fenix.components.menu.MenuAccessPoint
++import org.mozilla.fenix.components.menu.compose.MenuGroup
++import org.mozilla.fenix.components.menu.compose.MenuItem as MainMenuItem
++import org.mozilla.fenix.ext.components
++
++internal const val EXTRA_INITIAL_TAB_ID = "org.mozilla.fenix.patchfeatures.EXTRA_INITIAL_TAB_ID"
++internal const val EXTRA_INITIAL_URL = "org.mozilla.fenix.patchfeatures.EXTRA_INITIAL_URL"
++internal const val EXTRA_INITIAL_PRIVATE = "org.mozilla.fenix.patchfeatures.EXTRA_INITIAL_PRIVATE"
++internal const val EXTRA_WINDOW_ID = "org.mozilla.fenix.patchfeatures.EXTRA_WINDOW_ID"
++
++/**
++ * Optional feature "multiple independent windows" (`0120-multi-window.patch`):
++ * - Lets Firefox open multiple simultaneous windows on phone split-screen, tablets, and Samsung DeX (including keeping
++ *   the DeX window running while opening a second window on the phone screen).
++ * - Adds "New window" (`Ctrl+N` or via the 3-dots menu) and "Move to new/main window" in tab menus.
++ * - Strictly isolates active tabs per window so two `EngineView` surfaces never collide on the same `GeckoSession`.
++ */
++object MultiWindowFeature : PatchFeatureHooks {
++    private val lock = Any()
++    private val registry = MultiWindowStateRegistry()
++    private val guardianStarted = AtomicBoolean(false)
++    private val secondaryActivities = HashMap<String, WeakReference<SecondaryBrowserActivity>>()
++    private val pendingRedirectActions = WeakHashMap<HomeActivity, HomeLaunchAction>()
++
++    private var secondaryTabIdsState by mutableStateOf<Set<String>>(emptySet())
++    private val windowsStateFlow = MutableStateFlow<Map<String, SecondaryWindowState>>(emptyMap())
++
++    private var primaryActivityRef: WeakReference<HomeActivity>? = null
++    private var primaryTaskId: Int? = null
++    private var focusedWindowId: String? = null
++
++    internal val windowsFlow: StateFlow<Map<String, SecondaryWindowState>> = windowsStateFlow.asStateFlow()
++
++    override fun onActivityCreated(activity: HomeActivity) {
++        synchronized(lock) {
++            primaryActivityRef = WeakReference(activity)
++            primaryTaskId = activity.taskId
++            if (focusedWindowId == null) {
++                focusedWindowId = PRIMARY_WINDOW_ID
++            }
++        }
++        ensureGuardianStarted(activity.applicationContext)
++    }
++
++    override fun onActivityDestroyed(activity: HomeActivity) {
++        synchronized(lock) {
++            pendingRedirectActions.remove(activity)
++            if (primaryActivityRef?.get() === activity && !activity.isChangingConfigurations) {
++                primaryActivityRef = null
++                primaryTaskId = null
++                if (focusedWindowId == PRIMARY_WINDOW_ID) {
++                    focusedWindowId = null
++                }
++            }
++        }
++    }
++
++    override fun onActivityFocusChanged(
++        activity: HomeActivity,
++        hasFocus: Boolean,
++    ) {
++        if (!hasFocus) return
++        synchronized(lock) {
++            primaryActivityRef = WeakReference(activity)
++            primaryTaskId = activity.taskId
++            focusedWindowId = PRIMARY_WINDOW_ID
++        }
++    }
++
++    override fun isPrimaryWindowFocused(activity: HomeActivity): Boolean =
++        synchronized(lock) {
++            focusedWindowId == null || focusedWindowId == PRIMARY_WINDOW_ID
++        }
++
++    override fun shouldRedirectToSecondaryWindow(
++        activity: HomeActivity,
++        savedInstanceState: Bundle?,
++    ): Boolean {
++        val action =
++            synchronized(lock) {
++                val primary = primaryActivityRef?.get()
++                val hasLivePrimary = primary != null && !primary.isFinishing && !primary.isDestroyed
++                val resolved =
++                    shouldRedirectHomeLaunch(
++                        hasLivePrimary = hasLivePrimary,
++                        primaryTaskId = primaryTaskId,
++                        currentTaskId = activity.taskId,
++                        isRecreating = savedInstanceState != null,
++                    )
++                if (resolved != HomeLaunchAction.KEEP_PRIMARY) {
++                    pendingRedirectActions[activity] = resolved
++                }
++                resolved
++            }
++        return action != HomeLaunchAction.KEEP_PRIMARY
++    }
++
++    override fun launchRedirectedSecondaryWindow(activity: HomeActivity): Boolean {
++        val action =
++            synchronized(lock) { pendingRedirectActions.remove(activity) }
++                ?: return false
++
++        when (action) {
++            HomeLaunchAction.KEEP_PRIMARY -> return false
++            HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK -> {
++                val forwardIntent =
++                    Intent(activity.intent).apply {
++                        setClass(activity, HomeActivity::class.java)
++                        addFlags(
++                            Intent.FLAG_ACTIVITY_NEW_TASK or
++                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                                Intent.FLAG_ACTIVITY_CLEAR_TOP,
++                        )
++                    }
++                activity.startActivity(forwardIntent)
++            }
++            HomeLaunchAction.OPEN_SECONDARY_WINDOW -> {
++                val launchUrl =
++                    if (activity.intent?.action == Intent.ACTION_VIEW) {
++                        activity.intent.dataString
++                    } else {
++                        null
++                    }
++                // Launch without FLAG_ACTIVITY_NEW_TASK so Android places it right inside this task & target display
++                // (e.g. phone screen while DeX stays open, or the second split-screen pane).
++                val secondaryIntent =
++                    Intent(activity, SecondaryBrowserActivity::class.java).apply {
++                        if (!launchUrl.isNullOrBlank()) {
++                            putExtra(EXTRA_INITIAL_URL, launchUrl)
++                        }
++                    }
++                activity.startActivity(secondaryIntent)
++            }
++        }
++        return true
++    }
++
++    override fun createSecondaryWindow(
++        activity: SecondaryBrowserActivity,
++        savedInstanceState: Bundle?,
++    ): SecondaryWindowHost = SecondaryWindowController(activity, savedInstanceState)
++
++    override fun isTabInAnotherWindow(tabId: String): Boolean = tabId in secondaryTabIdsState
++
++    override fun isTabHidden(tabId: String): Boolean = tabId in secondaryTabIdsState
++
++    override fun activeTabId(context: Context): String? {
++        val secondaryActivity = context.findSecondaryBrowserActivity() ?: return null
++        val windowId = secondaryActivity.intent?.getStringExtra(EXTRA_WINDOW_ID) ?: return null
++        return synchronized(lock) { registry.getWindow(windowId)?.selectedTabId }
++    }
++
++    override fun tabStripMenuItems(tab: TabStripMenuTab): List<MenuItem> {
++        val inSecondary = isTabInAnotherWindow(tab.id)
++        return if (inSecondary) {
++            listOf(
++                MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab_to_main)) {
++                    moveTabToPrimaryWindow(tab.id)
++                },
++            )
++        } else {
++            val context = primaryActivityRef?.get() ?: return emptyList()
++            listOf(
++                MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab)) {
++                    moveTabToNewWindow(context, tab.id, tab.isPrivate)
++                },
++            )
++        }
++    }
++
++    @Composable
++    override fun MainMenuItems(accessPoint: MenuAccessPoint) {
++        if (accessPoint != MenuAccessPoint.Browser && accessPoint != MenuAccessPoint.Home) return
++        val context = LocalContext.current
++        val dismissMenu = LocalDismissMainMenu.current
++        MenuGroup {
++            MainMenuItem(
++                label = stringResource(R.string.multi_window_new_window),
++                beforeIconPainter = painterResource(iconsR.drawable.mozac_ic_external_link_24),
++                onClick = {
++                    dismissMenu()
++                    openNewWindow(context)
++                },
++            )
++        }
++    }
++
++    override fun onKeyEvent(
++        activity: HomeActivity,
++        event: KeyEvent,
++    ): Boolean {
++        if (!isNewWindowShortcut(event.keyCode, event.metaState)) return false
++        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
++            openNewWindow(activity)
++        }
++        return true
++    }
++
++    override fun keyboardShortcuts(context: Context): List<KeyboardShortcutInfo> =
++        listOf(
++            KeyboardShortcutInfo(
++                context.getString(R.string.multi_window_new_window),
++                KeyEvent.KEYCODE_N,
++                KeyEvent.META_CTRL_ON,
++            ),
++        )
++
++    internal fun openNewWindow(
++        context: Context,
++        initialTabId: String? = null,
++        initialUrl: String? = null,
++        isPrivate: Boolean = false,
++    ) {
++        val intent =
++            Intent(context, SecondaryBrowserActivity::class.java).apply {
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
++                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
++                )
++                if (initialTabId != null) {
++                    putExtra(EXTRA_INITIAL_TAB_ID, initialTabId)
++                }
++                if (initialUrl != null) {
++                    putExtra(EXTRA_INITIAL_URL, initialUrl)
++                }
++                putExtra(EXTRA_INITIAL_PRIVATE, isPrivate)
++            }
++        context.startActivity(intent)
++    }
++
++    internal fun moveTabToNewWindow(
++        context: Context,
++        tabId: String,
++        isPrivate: Boolean,
++    ) {
++        val components = runCatching { context.components }.getOrNull() ?: return
++        val store = components.core.store
++        if (store.state.selectedTabId == tabId) {
++            switchPrimarySelectionAwayFrom(context, tabId, isPrivate)
++        }
++        openNewWindow(context, initialTabId = tabId, isPrivate = isPrivate)
++    }
++
++    internal fun moveTabToPrimaryWindow(tabId: String) {
++        val ownerId = ownerWindowOf(tabId) ?: return
++        val ownerActivity = synchronized(lock) { secondaryActivities[ownerId]?.get() }
++        val appContext =
++            (ownerActivity ?: primaryActivityRef?.get())?.applicationContext ?: return
++        val components = runCatching { appContext.components }.getOrNull() ?: return
++
++        releaseTabToPrimary(tabId)
++        components.useCases.tabsUseCases.selectTab(tabId)
++
++        val remainingInSecondary = synchronized(lock) { registry.getWindow(ownerId)?.tabIds.orEmpty() }
++        if (remainingInSecondary.isEmpty()) {
++            ownerActivity?.finish()
++        }
++
++        primaryActivityRef?.get()?.let { home ->
++            if (!home.isFinishing && !home.isDestroyed) {
++                val bringToFront =
++                    Intent(home, HomeActivity::class.java).apply {
++                        addFlags(
++                            Intent.FLAG_ACTIVITY_NEW_TASK or
++                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
++                        )
++                    }
++                home.startActivity(bringToFront)
++            }
++        }
++    }
++
++    internal fun registerSecondaryActivity(
++        windowId: String,
++        activity: SecondaryBrowserActivity,
++        isPrivate: Boolean = false,
++    ) {
++        synchronized(lock) {
++            secondaryActivities[windowId] = WeakReference(activity)
++            registry.openWindow(windowId, isPrivate)
++            publishStateLocked()
++        }
++        ensureGuardianStarted(activity.applicationContext)
++    }
++
++    internal fun setSecondaryWindowFocus(
++        windowId: String,
++        hasFocus: Boolean,
++    ) {
++        if (!hasFocus) return
++        synchronized(lock) {
++            focusedWindowId = windowId
++        }
++    }
++
++    internal fun isSecondaryWindowFocused(windowId: String): Boolean =
++        synchronized(lock) { focusedWindowId == windowId }
++
++    internal fun claimTab(
++        windowId: String,
++        tabId: String,
++        select: Boolean = true,
++        isPrivate: Boolean? = null,
++    ) {
++        synchronized(lock) {
++            registry.claimTab(windowId, tabId, select = select, isPrivate = isPrivate)
++            publishStateLocked()
++        }
++    }
++
++    internal fun releaseTabToPrimary(tabId: String) {
++        synchronized(lock) {
++            registry.releaseTabToPrimary(tabId)
++            publishStateLocked()
++        }
++    }
++
++    internal fun selectTab(
++        windowId: String,
++        tabId: String,
++        isPrivate: Boolean? = null,
++    ) {
++        synchronized(lock) {
++            registry.selectTab(windowId, tabId, isPrivate = isPrivate)
++            publishStateLocked()
++        }
++    }
++
++    internal fun moveTab(
++        windowId: String,
++        tabId: String,
++        targetId: String,
++        placeAfter: Boolean,
++    ) {
++        synchronized(lock) {
++            registry.moveTab(windowId, tabId, targetId, placeAfter)
++            publishStateLocked()
++        }
++    }
++
++    internal fun ownerWindowOf(tabId: String): String? =
++        synchronized(lock) { registry.ownerWindowOf(tabId) }
++
++    internal fun unregisterSecondaryWindow(
++        windowId: String,
++        removeOwnedTabs: Boolean,
++        appContext: Context,
++    ) {
++        val ownedTabIds =
++            synchronized(lock) {
++                secondaryActivities.remove(windowId)
++                if (focusedWindowId == windowId) {
++                    focusedWindowId = PRIMARY_WINDOW_ID
++                }
++                if (removeOwnedTabs) {
++                    val ids = registry.closeWindow(windowId)
++                    publishStateLocked()
++                    ids
++                } else {
++                    emptyList()
++                }
++            }
++        if (removeOwnedTabs && ownedTabIds.isNotEmpty()) {
++            runCatching { appContext.components.useCases.tabsUseCases }.getOrNull()
++                ?.removeTabs(ownedTabIds)
++        }
++    }
++
++    internal fun switchPrimarySelectionAwayFrom(
++        context: Context,
++        excludedTabId: String,
++        preferredPrivate: Boolean,
++    ) {
++        val components = runCatching { context.components }.getOrNull() ?: return
++        val store = components.core.store
++        val state = store.state
++        val fallbackId =
++            synchronized(lock) {
++                registry.resolveFallbackPrimaryTabId(
++                    allTabIds = state.tabs.map { it.id }.filterNot { it == excludedTabId },
++                    preferredPrivate = preferredPrivate,
++                    isPrivate = { id -> state.findTab(id)?.content?.private == true },
++                )
++            }
++        if (fallbackId != null) {
++            store.dispatch(TabListAction.SelectTabAction(fallbackId))
++        } else {
++            components.useCases.tabsUseCases.addTab(
++                url = ABOUT_HOME_URL,
++                selectTab = true,
++                private = preferredPrivate,
++            )
++        }
++    }
++
++    private fun ensureGuardianStarted(appContext: Context) {
++        if (!guardianStarted.compareAndSet(false, true)) return
++        val components = runCatching { appContext.components }.getOrNull() ?: return
++        val store = components.core.store
++        components.applicationScope.launch {
++            store.stateFlow.collect { state ->
++                val allIds = state.tabs.mapTo(HashSet()) { it.id }
++                var changed = false
++                synchronized(lock) {
++                    if (registry.pruneClosedTabs(allIds)) {
++                        changed = true
++                    }
++                    for (tab in state.tabs) {
++                        val parentOwner = tab.parentId?.let(registry::ownerWindowOf)
++                        if (parentOwner != null && !registry.isTabInSecondaryWindow(tab.id)) {
++                            registry.claimTab(
++                                windowId = parentOwner,
++                                tabId = tab.id,
++                                select = true,
++                                isPrivate = tab.content.private,
++                            )
++                            changed = true
++                        }
++                    }
++                    if (changed) {
++                        publishStateLocked()
++                    }
++                }
++
++                val selectedId = state.selectedTabId
++                if (selectedId != null && isTabInAnotherWindow(selectedId)) {
++                    val fallbackId =
++                        synchronized(lock) {
++                            registry.resolveFallbackPrimaryTabId(
++                                allTabIds = state.tabs.map { it.id },
++                                preferredPrivate = state.findTab(selectedId)?.content?.private == true,
++                                isPrivate = { id -> state.findTab(id)?.content?.private == true },
++                            )
++                        }
++                    if (fallbackId != null) {
++                        store.dispatch(TabListAction.SelectTabAction(fallbackId))
++                    } else {
++                        components.useCases.tabsUseCases.addTab(
++                            url = ABOUT_HOME_URL,
++                            selectTab = true,
++                        )
++                    }
++                }
++            }
++        }
++    }
++
++    private fun publishStateLocked() {
++        val nextIds = registry.allSecondaryTabIds()
++        val idsChanged = nextIds != secondaryTabIdsState
++        secondaryTabIdsState = nextIds
++        windowsStateFlow.value = registry.snapshot()
++        if (idsChanged) {
++            PatchFeatureHooks.onWindowTabsChanged()
++            PatchFeatureHooks.onToolbarActionsChanged()
++        }
++    }
++
++    @VisibleForTesting
++    internal fun resetForTests() {
++        synchronized(lock) {
++            registry.snapshot().keys.forEach { registry.closeWindow(it) }
++            secondaryActivities.clear()
++            pendingRedirectActions.clear()
++            primaryActivityRef = null
++            primaryTaskId = null
++            focusedWindowId = null
++            secondaryTabIdsState = emptySet()
++            windowsStateFlow.value = emptyMap()
++            guardianStarted.set(false)
++        }
++    }
++}
++
++private tailrec fun Context.findSecondaryBrowserActivity(): SecondaryBrowserActivity? =
++    when (this) {
++        is SecondaryBrowserActivity -> this
++        is ContextWrapper -> baseContext.findSecondaryBrowserActivity()
++        else -> null
++    }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
+new file mode 100644
+index 00000000..d2127902
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
+@@ -0,0 +1,1434 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.content.Intent
++import android.content.res.Configuration
++import android.os.Bundle
++import android.view.KeyEvent
++import android.view.ViewGroup
++import androidx.activity.OnBackPressedCallback
++import androidx.activity.compose.setContent
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.border
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.combinedClickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.systemBars
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.layout.windowInsetsPadding
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.foundation.text.KeyboardActions
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.DropdownMenu
++import androidx.compose.material3.DropdownMenuItem
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.HorizontalDivider
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.LinearProgressIndicator
++import androidx.compose.material3.LocalContentColor
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.ModalBottomSheet
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.focus.FocusRequester
++import androidx.compose.ui.focus.focusRequester
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.text.TextRange
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.input.ImeAction
++import androidx.compose.ui.text.input.TextFieldValue
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import androidx.compose.ui.viewinterop.AndroidView
++import androidx.core.app.ActivityCompat
++import androidx.core.graphics.drawable.toBitmap
++import androidx.lifecycle.lifecycleScope
++import java.util.UUID
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.launch
++import mozilla.components.browser.state.action.ContentAction
++import mozilla.components.browser.state.action.EngineAction
++import mozilla.components.browser.state.selector.findTab
++import mozilla.components.browser.state.state.TabSessionState
++import mozilla.components.browser.state.state.selectedOrDefaultSearchEngine
++import mozilla.components.compose.base.theme.Theme
++import mozilla.components.compose.browser.toolbar.concept.Action
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarEvent
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarMenu
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.CombinedEventAndMenu
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuDivider
++import mozilla.components.concept.engine.EngineSession
++import mozilla.components.concept.engine.EngineView
++import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
++import mozilla.components.concept.engine.window.WindowRequest
++import mozilla.components.feature.prompts.PromptFeature
++import mozilla.components.feature.search.ext.buildSearchUrl
++import mozilla.components.feature.session.FullScreenFeature
++import mozilla.components.support.ktx.android.content.share
++import mozilla.components.support.webextensions.WebExtensionPopupObserver
++import mozilla.components.ui.icons.R as iconsR
++import org.mozilla.fenix.R
++import org.mozilla.fenix.browser.desktopmode.AdaptiveDesktopModeRepository
++import org.mozilla.fenix.browser.tabstrip.AdaptiveTabStrip
++import org.mozilla.fenix.browser.tabstrip.ChromeStyleTabStripContent
++import org.mozilla.fenix.browser.tabstrip.TabCounterMenuItem
++import org.mozilla.fenix.browser.tabstrip.TabStripColors
++import org.mozilla.fenix.browser.tabstrip.TabStripItem
++import org.mozilla.fenix.browser.tabstrip.TabStripModeToggle
++import org.mozilla.fenix.browser.tabstrip.TabStripState
++import org.mozilla.fenix.browser.tabstrip.TabStripTabMenuActions
++import org.mozilla.fenix.components.menu.MenuAccessPoint
++import org.mozilla.fenix.compose.Favicon
++import org.mozilla.fenix.ext.components
++import org.mozilla.fenix.theme.FirefoxTheme
++
++private const val REQUEST_CODE_PROMPT_PERMISSIONS = 2101
++private const val ACTION_ICON_SIZE_DP = 24
++
++/**
++ * Controller and Compose UI for an independent [SecondaryBrowserActivity] window.
++ *
++ * Computes its own adaptive window layout (desktop tab strip vs phone UI) strictly from its own dimensions so
++ * resizing one window never mutates another window, while rendering only tabs claimed by this window's ID.
++ */
++internal class SecondaryWindowController(
++    private val activity: SecondaryBrowserActivity,
++    @Suppress("UNUSED_PARAMETER") savedInstanceState: Bundle?,
++) : SecondaryWindowHost {
++    private val components = activity.components
++    private val store = components.core.store
++    private val tabsUseCases = components.useCases.tabsUseCases
++    private val sessionUseCases = components.useCases.sessionUseCases
++    private val desktopModeRepository = AdaptiveDesktopModeRepository(activity.applicationContext)
++
++    internal val windowId: String =
++        activity.intent?.getStringExtra(EXTRA_WINDOW_ID)?.takeIf { it.isNotBlank() }
++            ?: "sec_${UUID.randomUUID()}".also { id ->
++                activity.intent?.putExtra(EXTRA_WINDOW_ID, id)
++            }
++
++    private val engineView: EngineView = components.core.engine.createView(activity)
++    private var renderedSession: EngineSession? = null
++
++    private val windowSizeDp = MutableStateFlow(resolveWindowSizeDp(activity.resources.configuration))
++    private val isLargeWindowFlow =
++        windowSizeDp.map { (widthDp, heightDp) -> AdaptiveTabStrip.isLargeWindow(widthDp, heightDp) }
++            .distinctUntilChanged()
++    private val isFullScreenFlow = MutableStateFlow(false)
++    private val addressBarFocusCounter = MutableStateFlow(0)
++
++    private var activePromptFeature: PromptFeature? = null
++    private var activeFullScreenFeature: FullScreenFeature? = null
++    private var boundFeatureTabId: String? = null
++    private var appliedDesktopModeWindowSize: Boolean? = null
++
++    private val extensionPopupObserver =
++        WebExtensionPopupObserver(store) { webExtensionState ->
++            if (MultiWindowFeature.isSecondaryWindowFocused(windowId)) {
++                PatchFeatureHooks.extensionPopupOpened(activity, webExtensionState)
++            }
++        }
++
++    private val backCallback =
++        object : OnBackPressedCallback(true) {
++            override fun handleOnBackPressed() {
++                if (isFullScreenFlow.value) {
++                    activeFullScreenFeature?.onBackPressed()
++                    return
++                }
++                val tab = currentActiveTab()
++                if (tab?.content?.canGoBack == true) {
++                    sessionUseCases.goBack(tab.id)
++                } else {
++                    closeCurrentTabOrFinish()
++                }
++            }
++        }
++
++    init {
++        val initialPrivate = activity.intent?.getBooleanExtra(EXTRA_INITIAL_PRIVATE, false) ?: false
++        MultiWindowFeature.registerSecondaryActivity(windowId, activity, initialPrivate)
++        initializeWindowTabs(activity.intent)
++
++        activity.onBackPressedDispatcher.addCallback(activity, backCallback)
++        activity.lifecycle.addObserver(extensionPopupObserver)
++
++        observeWindowState()
++        observeDesktopModeOnResize()
++        observeWindowRequests()
++
++        activity.setContent {
++            SecondaryBrowserScreen(
++                activity = activity,
++                controller = this,
++                engineView = engineView,
++                isLargeWindowFlow = isLargeWindowFlow,
++                windowSizeDpFlow = windowSizeDp,
++                isFullScreenFlow = isFullScreenFlow,
++                addressBarFocusCounterFlow = addressBarFocusCounter,
++            )
++        }
++    }
++
++    override fun onNewIntent(intent: Intent) {
++        val url = if (intent.action == Intent.ACTION_VIEW) intent.dataString else null
++        if (!url.isNullOrBlank()) {
++            openTabInWindow(url = url, isPrivate = MultiWindowFeature.windowsFlow.value[windowId]?.isPrivateMode == true)
++        }
++    }
++
++    override fun onConfigurationChanged(newConfig: Configuration) {
++        windowSizeDp.value = resolveWindowSizeDp(newConfig)
++    }
++
++    override fun onMultiWindowModeChanged(
++        isInMultiWindowMode: Boolean,
++        newConfig: Configuration,
++    ) {
++        windowSizeDp.value = resolveWindowSizeDp(newConfig)
++    }
++
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        MultiWindowFeature.setSecondaryWindowFocus(windowId, hasFocus)
++    }
++
++    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
++        if (event.action != KeyEvent.ACTION_DOWN) return false
++        if (isNewWindowShortcut(event.keyCode, event.metaState)) {
++            if (event.repeatCount == 0) {
++                MultiWindowFeature.openNewWindow(activity)
++            }
++            return true
++        }
++        val ctrl = (event.metaState and KeyEvent.META_CTRL_ON) != 0
++        val shift = (event.metaState and KeyEvent.META_SHIFT_ON) != 0
++        val alt = (event.metaState and KeyEvent.META_ALT_ON) != 0
++        if (alt) return false
++
++        return when {
++            ctrl && !shift && event.keyCode == KeyEvent.KEYCODE_T -> {
++                if (event.repeatCount == 0) {
++                    openTabInWindow(isPrivate = currentWindowState()?.isPrivateMode == true)
++                }
++                true
++            }
++            ctrl && !shift && (event.keyCode == KeyEvent.KEYCODE_W || event.keyCode == KeyEvent.KEYCODE_F4) -> {
++                if (event.repeatCount == 0) {
++                    closeCurrentTabOrFinish()
++                }
++                true
++            }
++            ctrl && !shift && event.keyCode == KeyEvent.KEYCODE_L -> {
++                if (event.repeatCount == 0) {
++                    addressBarFocusCounter.value += 1
++                }
++                true
++            }
++            (ctrl && !shift && event.keyCode == KeyEvent.KEYCODE_R) || (!ctrl && !shift && event.keyCode == KeyEvent.KEYCODE_F5) -> {
++                if (event.repeatCount == 0) {
++                    currentActiveTab()?.id?.let { sessionUseCases.reload(it) }
++                }
++                true
++            }
++            ctrl && event.keyCode == KeyEvent.KEYCODE_TAB -> {
++                cycleTab(reverse = shift)
++                true
++            }
++            else -> false
++        }
++    }
++
++    override fun onActivityResult(
++        requestCode: Int,
++        resultCode: Int,
++        data: Intent?,
++    ): Boolean = activePromptFeature?.onActivityResult(requestCode, data, resultCode) == true
++
++    override fun onRequestPermissionsResult(
++        requestCode: Int,
++        permissions: Array<out String>,
++        grantResults: IntArray,
++    ) {
++        if (requestCode == REQUEST_CODE_PROMPT_PERMISSIONS) {
++            activePromptFeature?.onPermissionsResult(
++                Array(permissions.size) { permissions[it] },
++                grantResults,
++            )
++        }
++    }
++
++    override fun onDestroy() {
++        activePromptFeature?.stop()
++        activePromptFeature = null
++        activeFullScreenFeature?.stop()
++        activeFullScreenFeature = null
++        boundFeatureTabId = null
++        renderedSession = null
++        engineView.release()
++        MultiWindowFeature.unregisterSecondaryWindow(
++            windowId = windowId,
++            removeOwnedTabs = activity.isFinishing,
++            appContext = activity.applicationContext,
++        )
++    }
++
++    internal fun currentWindowState(): SecondaryWindowState? = MultiWindowFeature.windowsFlow.value[windowId]
++
++    internal fun currentActiveTab(): TabSessionState? {
++        val selectedId = currentWindowState()?.selectedTabId ?: return null
++        return store.state.findTab(selectedId)
++    }
++
++    internal fun openTabInWindow(
++        url: String = ABOUT_HOME_URL,
++        isPrivate: Boolean = false,
++    ) {
++        val newTabId =
++            tabsUseCases.addTab(
++                url = url,
++                selectTab = false,
++                startLoading = true,
++                private = isPrivate,
++            )
++        MultiWindowFeature.claimTab(windowId, newTabId, select = true, isPrivate = isPrivate)
++    }
++
++    internal fun selectTabInWindow(tabId: String) {
++        val tab = store.state.findTab(tabId)
++        MultiWindowFeature.selectTab(windowId, tabId, isPrivate = tab?.content?.private)
++    }
++
++    internal fun closeTabInWindow(tabId: String) {
++        val remaining =
++            currentWindowState()?.tabIds?.filterNot { it == tabId }.orEmpty()
++        MultiWindowFeature.releaseTabToPrimary(tabId)
++        tabsUseCases.removeTab(tabId)
++        if (remaining.isEmpty()) {
++            activity.finish()
++        }
++    }
++
++    internal fun closeOtherTabsInWindow(keepTabId: String) {
++        val others = currentWindowState()?.tabIds?.filter { it != keepTabId }.orEmpty()
++        if (others.isEmpty()) return
++        selectTabInWindow(keepTabId)
++        others.forEach { MultiWindowFeature.releaseTabToPrimary(it) }
++        tabsUseCases.removeTabs(others)
++    }
++
++    internal fun closeCurrentTabOrFinish() {
++        val tabId = currentActiveTab()?.id
++        if (tabId == null) {
++            activity.finish()
++        } else {
++            closeTabInWindow(tabId)
++        }
++    }
++
++    internal fun submitAddress(rawInput: String) {
++        val activeTab = currentActiveTab()
++        val resolvedUrl =
++            resolveAddressInput(rawInput) { query ->
++                store.state.search.selectedOrDefaultSearchEngine?.buildSearchUrl(query)
++                    ?: "https://duckduckgo.com/?q=$query"
++            }
++        if (activeTab == null) {
++            openTabInWindow(url = resolvedUrl, isPrivate = currentWindowState()?.isPrivateMode == true)
++        } else {
++            sessionUseCases.loadUrl(url = resolvedUrl, tabId = activeTab.id)
++        }
++    }
++
++    internal fun reloadOrStop() {
++        val tab = currentActiveTab() ?: return
++        if (tab.content.loading) {
++            sessionUseCases.stopLoading(tab.id)
++        } else {
++            sessionUseCases.reload(tab.id)
++        }
++    }
++
++    internal fun toggleDesktopSite() {
++        val tab = currentActiveTab() ?: return
++        sessionUseCases.requestDesktopSite(enable = !tab.content.desktopMode, tabId = tab.id)
++    }
++
++    internal fun moveTabInWindow(
++        tabId: String,
++        targetId: String,
++        placeAfter: Boolean,
++    ) {
++        MultiWindowFeature.moveTab(windowId, tabId, targetId, placeAfter)
++    }
++
++    private fun initializeWindowTabs(intent: Intent?) {
++        val existing = currentWindowState()
++        if (existing != null && existing.tabIds.isNotEmpty()) {
++            return
++        }
++
++        val initialTabId = intent?.getStringExtra(EXTRA_INITIAL_TAB_ID)
++        val initialUrl = intent?.getStringExtra(EXTRA_INITIAL_URL)
++        val initialPrivate = intent?.getBooleanExtra(EXTRA_INITIAL_PRIVATE, false) ?: false
++
++        if (initialTabId != null) {
++            val tab = store.state.findTab(initialTabId)
++            if (tab != null) {
++                if (store.state.selectedTabId == initialTabId) {
++                    MultiWindowFeature.switchPrimarySelectionAwayFrom(activity, initialTabId, tab.content.private)
++                }
++                MultiWindowFeature.claimTab(
++                    windowId = windowId,
++                    tabId = initialTabId,
++                    select = true,
++                    isPrivate = tab.content.private,
++                )
++                return
++            }
++        }
++
++        openTabInWindow(
++            url = initialUrl?.takeIf { it.isNotBlank() } ?: ABOUT_HOME_URL,
++            isPrivate = initialPrivate,
++        )
++    }
++
++    private fun observeWindowState() {
++        activity.lifecycleScope.launch {
++            combine(
++                MultiWindowFeature.windowsFlow.map { it[windowId] }.distinctUntilChanged(),
++                store.stateFlow,
++            ) { windowState, browserState ->
++                windowState to browserState
++            }
++                .collectLatest { (windowState, browserState) ->
++                    val selectedId = windowState?.selectedTabId
++                    val tab = selectedId?.let(browserState::findTab)
++                    renderActiveTab(tab)
++                }
++        }
++    }
++
++    private fun renderActiveTab(tab: TabSessionState?) {
++        if (tab == null) {
++            if (renderedSession != null) {
++                engineView.release()
++                renderedSession = null
++            }
++            rebindTabFeatures(null)
++            return
++        }
++
++        if (store.state.selectedTabId == tab.id) {
++            // Ensure Window 1 is not simultaneously selecting this secondary tab.
++            MultiWindowFeature.switchPrimarySelectionAwayFrom(activity, tab.id, tab.content.private)
++            return
++        }
++
++        val session = tab.engineState.engineSession
++        if (session == null) {
++            store.dispatch(EngineAction.CreateEngineSessionAction(tab.id))
++            return
++        }
++
++        if (renderedSession !== session) {
++            engineView.render(session)
++            renderedSession = session
++        }
++        rebindTabFeatures(tab.id)
++    }
++
++    private fun rebindTabFeatures(tabId: String?) {
++        if (boundFeatureTabId == tabId) return
++        activePromptFeature?.stop()
++        activePromptFeature = null
++        activeFullScreenFeature?.stop()
++        activeFullScreenFeature = null
++        boundFeatureTabId = tabId
++        isFullScreenFlow.value = false
++
++        if (tabId == null) return
++
++        activePromptFeature =
++            PromptFeature(
++                activity = activity,
++                store = store,
++                customTabId = tabId,
++                fragmentManager = activity.supportFragmentManager,
++                tabsUseCases = tabsUseCases,
++                isSuggestEmailMaskEnabled = { components.settings.isEmailMaskSuggestionEnabled },
++                isEmailMaskFeatureEnabled = { components.settings.isEmailMaskFeatureEnabled },
++                fileUploadsDirCleaner = components.core.fileUploadsDirCleaner,
++                onNeedToRequestPermissions = { permissions ->
++                    ActivityCompat.requestPermissions(activity, permissions, REQUEST_CODE_PROMPT_PERMISSIONS)
++                },
++            ).apply { start() }
++
++        activeFullScreenFeature =
++            FullScreenFeature(
++                store,
++                sessionUseCases,
++                tabId,
++                {},
++                { fullScreen -> isFullScreenFlow.value = fullScreen },
++            ).apply { start() }
++    }
++
++    private fun observeDesktopModeOnResize() {
++        activity.lifecycleScope.launch {
++            isLargeWindowFlow.collect { isLarge ->
++                if (appliedDesktopModeWindowSize == isLarge) return@collect
++                val wasInitialized = appliedDesktopModeWindowSize != null
++                appliedDesktopModeWindowSize = isLarge
++
++                val desktopEnabled = desktopModeRepository.getDesktopBrowsingEnabled(isLargeWindow = isLarge)
++                val ownedIds = currentWindowState()?.tabIds.orEmpty()
++                val activeId = currentWindowState()?.selectedTabId
++                for (id in ownedIds) {
++                    val tab = store.state.findTab(id) ?: continue
++                    if (tab.content.desktopMode != desktopEnabled) {
++                        store.dispatch(ContentAction.UpdateTabDesktopMode(id, desktopEnabled))
++                        tab.engineState.engineSession?.toggleDesktopMode(
++                            enable = desktopEnabled,
++                            reload = wasInitialized && id == activeId,
++                        )
++                    }
++                }
++            }
++        }
++    }
++
++    private fun observeWindowRequests() {
++        activity.lifecycleScope.launch {
++            store.stateFlow.collect { state ->
++                val ownedIds = currentWindowState()?.tabIds.orEmpty()
++                for (id in ownedIds) {
++                    val tab = state.findTab(id) ?: continue
++                    val req = tab.content.windowRequest ?: continue
++                    when (req.type) {
++                        WindowRequest.Type.OPEN -> {
++                            store.dispatch(ContentAction.ConsumeWindowRequestAction(tab.id))
++                            val newTabId =
++                                tabsUseCases.addTab(
++                                    selectTab = false,
++                                    parentId = tab.id,
++                                    engineSession = req.prepare(),
++                                    private = tab.content.private,
++                                )
++                            MultiWindowFeature.claimTab(windowId, newTabId, select = true, isPrivate = tab.content.private)
++                            req.start()
++                        }
++                        WindowRequest.Type.CLOSE -> {
++                            store.dispatch(ContentAction.ConsumeWindowRequestAction(tab.id))
++                            state.tabs.find { it.engineState.engineSession === req.prepare() }?.let { target ->
++                                closeTabInWindow(target.id)
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private fun cycleTab(reverse: Boolean) {
++        val state = currentWindowState() ?: return
++        val activeId = state.selectedTabId ?: return
++        val visibleIds =
++            state.tabIds.filter { id ->
++                store.state.findTab(id)?.content?.private == state.isPrivateMode
++            }
++        if (visibleIds.size <= 1) return
++        val index = visibleIds.indexOf(activeId)
++        val nextIndex =
++            if (reverse) {
++                (index - 1).mod(visibleIds.size)
++            } else {
++                (index + 1).mod(visibleIds.size)
++            }
++        selectTabInWindow(visibleIds[nextIndex])
++    }
++
++    private fun resolveWindowSizeDp(config: Configuration): Pair<Int, Int> {
++        val widthDp =
++            config.screenWidthDp.takeIf { it != Configuration.SCREEN_WIDTH_DP_UNDEFINED && it > 0 }
++                ?: (activity.resources.displayMetrics.widthPixels / activity.resources.displayMetrics.density).toInt()
++        val heightDp =
++            config.screenHeightDp.takeIf { it != Configuration.SCREEN_HEIGHT_DP_UNDEFINED && it > 0 }
++                ?: (activity.resources.displayMetrics.heightPixels / activity.resources.displayMetrics.density).toInt()
++        return widthDp to heightDp
++    }
++}
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++private fun SecondaryBrowserScreen(
++    activity: SecondaryBrowserActivity,
++    controller: SecondaryWindowController,
++    engineView: EngineView,
++    isLargeWindowFlow: kotlinx.coroutines.flow.Flow<Boolean>,
++    windowSizeDpFlow: kotlinx.coroutines.flow.StateFlow<Pair<Int, Int>>,
++    isFullScreenFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
++    addressBarFocusCounterFlow: kotlinx.coroutines.flow.StateFlow<Int>,
++) {
++    val windowsMap by MultiWindowFeature.windowsFlow.collectAsState()
++    val browserState by activity.components.core.store.stateFlow.collectAsState()
++    val isLargeWindow by isLargeWindowFlow.collectAsState(initial = false)
++    val (_, heightDp) = windowSizeDpFlow.collectAsState().value
++    val isFullScreen by isFullScreenFlow.collectAsState()
++    val focusCounter by addressBarFocusCounterFlow.collectAsState()
++
++    val windowState = windowsMap[controller.windowId]
++    val ownedTabs =
++        remember(windowState?.tabIds, browserState.tabs) {
++            windowState?.tabIds?.mapNotNull { browserState.findTab(it) }.orEmpty()
++        }
++    val activeTab =
++        remember(windowState?.selectedTabId, ownedTabs) {
++            val selectedId = windowState?.selectedTabId
++            ownedTabs.firstOrNull { it.id == selectedId } ?: ownedTabs.firstOrNull()
++        }
++    val isPrivateMode = activeTab?.content?.private ?: (windowState?.isPrivateMode == true)
++
++    var showTabsSheet by remember { mutableStateOf(false) }
++    var showMenu by remember { mutableStateOf(false) }
++
++    var patchActionsVersion by remember { mutableIntStateOf(0) }
++    LaunchedEffect(Unit) {
++        PatchFeatureHooks.toolbarActionsChanged.collect { patchActionsVersion++ }
++    }
++    val patchToolbarActions =
++        remember(patchActionsVersion, isLargeWindow, activeTab?.id) {
++            PatchFeatureHooks.toolbarEndActions(activity, isLargeWindow)
++        }
++
++    val themeContent: @Composable () -> Unit = {
++        Surface(
++            modifier =
++                Modifier
++                    .fillMaxSize()
++                    .then(
++                        if (isFullScreen) {
++                            Modifier
++                        } else {
++                            Modifier.windowInsetsPadding(WindowInsets.systemBars).imePadding()
++                        },
++                    ),
++            color = MaterialTheme.colorScheme.surface,
++        ) {
++            Column(modifier = Modifier.fillMaxSize()) {
++                if (!isFullScreen && isLargeWindow) {
++                    val sameModeTabs = ownedTabs.filter { it.content.private == isPrivateMode }
++                    val otherModeTab =
++                        ownedTabs.filter { it.content.private != isPrivateMode }.maxByOrNull { it.lastAccess }
++                    val stripState =
++                        TabStripState(
++                            tabs =
++                                sameModeTabs.map { tab ->
++                                    TabStripItem(
++                                        id = tab.id,
++                                        title = tab.content.title.ifBlank { tab.content.url },
++                                        url = tab.content.url,
++                                        icon = tab.content.icon,
++                                        isPrivate = tab.content.private,
++                                        isSelected = tab.id == activeTab?.id,
++                                        isCloseButtonVisible = sameModeTabs.size <= 7 || tab.id == activeTab?.id,
++                                        isLoading = tab.content.loading,
++                                    )
++                                },
++                            isPrivateMode = isPrivateMode,
++                            tabCounterMenuItems =
++                                listOf(
++                                    TabCounterMenuItem.IconItem.NewTab {
++                                        controller.openTabInWindow(isPrivate = false)
++                                    },
++                                    TabCounterMenuItem.IconItem.NewPrivateTab {
++                                        controller.openTabInWindow(isPrivate = true)
++                                    },
++                                    TabCounterMenuItem.Divider,
++                                    TabCounterMenuItem.IconItem.CloseTab { controller.closeCurrentTabOrFinish() },
++                                ),
++                        )
++                    ChromeStyleTabStripContent(
++                        state = stripState,
++                        colors = TabStripColors.default(),
++                        modeToggle =
++                            otherModeTab?.let {
++                                TabStripModeToggle(tabId = it.id, url = it.content.url)
++                            },
++                        showTabCounterButton = true,
++                        onAddTabClick = { controller.openTabInWindow(isPrivate = isPrivateMode) },
++                        onCloseTabClick = { tabId, _ -> controller.closeTabInWindow(tabId) },
++                        onSelectedTabClick = { tabId, _ -> controller.selectTabInWindow(tabId) },
++                        onMove = { tabId, targetId, placeAfter ->
++                            controller.moveTabInWindow(tabId, targetId, placeAfter)
++                        },
++                        onTabCounterClick = { showTabsSheet = true },
++                        tabMenuActions =
++                            TabStripTabMenuActions(
++                                onReload = { tabId -> activity.components.useCases.sessionUseCases.reload(tabId) },
++                                onCloseOthers = { tabId, _ -> controller.closeOtherTabsInWindow(tabId) },
++                            ),
++                    )
++                }
++
++                if (!isFullScreen) {
++                    SecondaryWindowToolbar(
++                        activeTab = activeTab,
++                        tabCount = ownedTabs.count { it.content.private == isPrivateMode }.coerceAtLeast(1),
++                        isWideWindow = isLargeWindow,
++                        isPrivateMode = isPrivateMode,
++                        focusTrigger = focusCounter,
++                        patchActions = patchToolbarActions,
++                        showMenu = showMenu,
++                        onToggleMenu = { showMenu = it },
++                        onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
++                        onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
++                        onReloadOrStop = { controller.reloadOrStop() },
++                        onSubmitAddress = { controller.submitAddress(it) },
++                        onOpenTabSwitcher = { showTabsSheet = true },
++                        onPatchToolbarEvent = { event -> PatchFeatureHooks.toolbarEventHandled(activity, event) },
++                        menuContent = {
++                            SecondaryWindowMenuDropdown(
++                                expanded = showMenu,
++                                onDismiss = { showMenu = false },
++                                activeTab = activeTab,
++                                isPrivateMode = isPrivateMode,
++                                onNewTab = { controller.openTabInWindow(isPrivate = false) },
++                                onNewPrivateTab = { controller.openTabInWindow(isPrivate = true) },
++                                onToggleDesktopSite = { controller.toggleDesktopSite() },
++                                onShare = {
++                                    activeTab?.content?.url?.let { url ->
++                                        if (url != ABOUT_HOME_URL) activity.share(url)
++                                    }
++                                },
++                                onMoveToMainWindow = {
++                                    activeTab?.id?.let { MultiWindowFeature.moveTabToPrimaryWindow(it) }
++                                },
++                                onCloseWindow = { activity.finish() },
++                            )
++                        },
++                    )
++                }
++
++                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
++                    AndroidView(
++                        modifier = Modifier.fillMaxSize(),
++                        factory = {
++                            engineView.asView().apply {
++                                (parent as? ViewGroup)?.removeView(this)
++                            }
++                        },
++                    )
++                }
++
++                if (!isFullScreen && !isLargeWindow && heightDp > AdaptiveTabStrip.MIN_DESKTOP_HEIGHT_DP) {
++                    SecondaryWindowBottomBar(
++                        activeTab = activeTab,
++                        tabCount = ownedTabs.count { it.content.private == isPrivateMode }.coerceAtLeast(1),
++                        onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
++                        onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
++                        onNewTab = { controller.openTabInWindow(isPrivate = isPrivateMode) },
++                        onTabSwitcher = { showTabsSheet = true },
++                        onMenu = { showMenu = true },
++                    )
++                }
++            }
++
++            if (showTabsSheet) {
++                ModalBottomSheet(onDismissRequest = { showTabsSheet = false }) {
++                    SecondaryWindowTabsSheet(
++                        tabs = ownedTabs,
++                        activeTabId = activeTab?.id,
++                        onSelectTab = {
++                            showTabsSheet = false
++                            controller.selectTabInWindow(it)
++                        },
++                        onCloseTab = { controller.closeTabInWindow(it) },
++                        onMoveToMainWindow = { tabId ->
++                            showTabsSheet = false
++                            MultiWindowFeature.moveTabToPrimaryWindow(tabId)
++                        },
++                        onNewTab = { isPrivate ->
++                            showTabsSheet = false
++                            controller.openTabInWindow(isPrivate = isPrivate)
++                        },
++                    )
++                }
++            }
++        }
++    }
++
++    if (isPrivateMode) {
++        FirefoxTheme(theme = Theme.Private, content = themeContent)
++    } else {
++        FirefoxTheme(content = themeContent)
++    }
++}
++
++@Composable
++private fun SecondaryWindowToolbar(
++    activeTab: TabSessionState?,
++    tabCount: Int,
++    isWideWindow: Boolean,
++    isPrivateMode: Boolean,
++    focusTrigger: Int,
++    patchActions: List<Action>,
++    showMenu: Boolean,
++    onToggleMenu: (Boolean) -> Unit,
++    onBack: () -> Unit,
++    onForward: () -> Unit,
++    onReloadOrStop: () -> Unit,
++    onSubmitAddress: (String) -> Unit,
++    onOpenTabSwitcher: () -> Unit,
++    onPatchToolbarEvent: (PatchToolbarEvent) -> Unit,
++    menuContent: @Composable () -> Unit,
++) {
++    val currentUrl = activeTab?.content?.url.orEmpty()
++    val displayUrl = if (currentUrl == ABOUT_HOME_URL) "" else currentUrl
++    var isEditing by remember { mutableStateOf(false) }
++    var textValue by remember(displayUrl) {
++        mutableStateOf(TextFieldValue(displayUrl))
++    }
++    val focusRequester = remember { FocusRequester() }
++
++    LaunchedEffect(focusTrigger) {
++        if (focusTrigger > 0) {
++            isEditing = true
++            textValue = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
++            runCatching { focusRequester.requestFocus() }
++        }
++    }
++
++    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
++        Row(
++            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            if (isWideWindow && !isEditing) {
++                IconButton(onClick = onBack, enabled = activeTab?.content?.canGoBack == true) {
++                    Icon(
++                        painter = painterResource(iconsR.drawable.mozac_ic_back_24),
++                        contentDescription = stringResource(R.string.browser_menu_back),
++                    )
++                }
++                IconButton(onClick = onForward, enabled = activeTab?.content?.canGoForward == true) {
++                    Icon(
++                        painter = painterResource(iconsR.drawable.mozac_ic_forward_24),
++                        contentDescription = stringResource(R.string.browser_menu_forward),
++                    )
++                }
++                IconButton(onClick = onReloadOrStop, enabled = activeTab != null) {
++                    Icon(
++                        painter =
++                            painterResource(
++                                if (activeTab?.content?.loading == true) {
++                                    iconsR.drawable.mozac_ic_cross_24
++                                } else {
++                                    iconsR.drawable.mozac_ic_arrow_clockwise_24
++                                },
++                            ),
++                        contentDescription = stringResource(R.string.browser_menu_refresh),
++                    )
++                }
++            }
++
++            Surface(
++                modifier = Modifier.weight(1f).height(40.dp),
++                shape = RoundedCornerShape(20.dp),
++                color = MaterialTheme.colorScheme.surfaceContainerHighest,
++            ) {
++                Row(
++                    modifier =
++                        Modifier
++                            .fillMaxSize()
++                            .clickable(enabled = !isEditing) {
++                                isEditing = true
++                                textValue = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
++                            }
++                            .padding(horizontal = 12.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    Icon(
++                        painter =
++                            painterResource(
++                                if (activeTab?.content?.securityInfo?.isSecure == true) {
++                                    iconsR.drawable.mozac_ic_lock_16
++                                } else {
++                                    iconsR.drawable.mozac_ic_globe_24
++                                },
++                            ),
++                        contentDescription = null,
++                        modifier = Modifier.size(16.dp),
++                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                    Spacer(modifier = Modifier.width(8.dp))
++                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
++                        if (isEditing) {
++                            LaunchedEffect(Unit) {
++                                runCatching { focusRequester.requestFocus() }
++                            }
++                            BasicTextField(
++                                value = textValue,
++                                onValueChange = { textValue = it },
++                                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
++                                singleLine = true,
++                                textStyle =
++                                    MaterialTheme.typography.bodyMedium.copy(
++                                        color = MaterialTheme.colorScheme.onSurface,
++                                    ),
++                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
++                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
++                                keyboardActions =
++                                    KeyboardActions(
++                                        onGo = {
++                                            isEditing = false
++                                            onSubmitAddress(textValue.text)
++                                        },
++                                    ),
++                            )
++                        } else {
++                            Text(
++                                text = displayUrl.ifBlank { stringResource(R.string.search_hint) },
++                                color =
++                                    if (displayUrl.isBlank()) {
++                                        MaterialTheme.colorScheme.onSurfaceVariant
++                                    } else {
++                                        MaterialTheme.colorScheme.onSurface
++                                    },
++                                style = MaterialTheme.typography.bodyMedium,
++                                maxLines = 1,
++                                overflow = TextOverflow.Ellipsis,
++                            )
++                        }
++                    }
++                    if (isEditing && textValue.text.isNotEmpty()) {
++                        IconButton(
++                            onClick = { textValue = TextFieldValue("") },
++                            modifier = Modifier.size(28.dp),
++                        ) {
++                            Icon(
++                                painter = painterResource(iconsR.drawable.mozac_ic_cross_20),
++                                contentDescription = stringResource(R.string.multi_window_clear_url),
++                                modifier = Modifier.size(16.dp),
++                            )
++                        }
++                    }
++                }
++            }
++
++            if (!isEditing) {
++                for (action in patchActions) {
++                    ToolbarPatchActionButton(
++                        action = action,
++                        onPatchToolbarEvent = onPatchToolbarEvent,
++                    )
++                }
++
++                TabCounterPill(
++                    count = tabCount,
++                    isPrivate = isPrivateMode,
++                    onClick = onOpenTabSwitcher,
++                )
++
++                Box {
++                    IconButton(onClick = { onToggleMenu(!showMenu) }) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_more_vertical_round_24),
++                            contentDescription = stringResource(R.string.content_description_menu),
++                        )
++                    }
++                    menuContent()
++                }
++            } else {
++                TextButton(onClick = { isEditing = false }) {
++                    Text(stringResource(android.R.string.cancel))
++                }
++            }
++        }
++
++        val progress = activeTab?.content?.progress ?: 0
++        if (activeTab?.content?.loading == true && progress in 1..99) {
++            LinearProgressIndicator(
++                progress = { progress / 100f },
++                modifier = Modifier.fillMaxWidth().height(2.dp),
++                drawStopIndicator = {},
++            )
++        } else {
++            HorizontalDivider()
++        }
++    }
++}
++
++@Composable
++private fun ToolbarPatchActionButton(
++    action: Action,
++    onPatchToolbarEvent: (PatchToolbarEvent) -> Unit,
++) {
++    var expandedMenu by remember { mutableStateOf<BrowserToolbarMenu?>(null) }
++
++    val handleInteraction: (BrowserToolbarInteraction) -> Unit = { interaction ->
++        when (interaction) {
++            is BrowserToolbarEvent -> {
++                if (interaction is PatchToolbarEvent) {
++                    onPatchToolbarEvent(interaction)
++                }
++            }
++            is BrowserToolbarMenu -> expandedMenu = interaction
++            is CombinedEventAndMenu -> {
++                val event = interaction.event
++                if (event is PatchToolbarEvent) {
++                    onPatchToolbarEvent(event)
++                }
++                expandedMenu = interaction.menu
++            }
++        }
++    }
++
++    val highlighted =
++        when (action) {
++            is Action.ActionButton -> action.highlighted
++            is Action.ActionButtonRes -> action.highlighted
++            else -> false
++        }
++    val onClick =
++        when (action) {
++            is Action.ActionButton -> action.onClick
++            is Action.ActionButtonRes -> action.onClick
++            else -> null
++        }
++    val onLongClick =
++        when (action) {
++            is Action.ActionButton -> action.onLongClick
++            is Action.ActionButtonRes -> action.onLongClick
++            else -> null
++        }
++    if (onClick == null) return
++
++    Box(contentAlignment = Alignment.Center) {
++        Box(
++            modifier =
++                Modifier
++                    .size(40.dp)
++                    .clip(CircleShape)
++                    .combinedClickable(
++                        onClick = { handleInteraction(onClick) },
++                        onLongClick = onLongClick?.let { longInteraction -> { handleInteraction(longInteraction) } },
++                    ),
++            contentAlignment = Alignment.Center,
++        ) {
++            when (action) {
++                is Action.ActionButtonRes -> {
++                    Icon(
++                        painter = painterResource(action.drawableResId),
++                        contentDescription = stringResource(action.contentDescription),
++                        modifier = Modifier.size(ACTION_ICON_SIZE_DP.dp),
++                    )
++                }
++                is Action.ActionButton -> {
++                    val bitmap = remember(action.drawable) {
++                        action.drawable?.toBitmap()?.asImageBitmap()
++                    }
++                    if (bitmap != null) {
++                        Icon(
++                            bitmap = bitmap,
++                            contentDescription = action.contentDescription,
++                            modifier = Modifier.size(ACTION_ICON_SIZE_DP.dp),
++                            tint = if (action.shouldTint) LocalContentColor.current else Color.Unspecified,
++                        )
++                    }
++                }
++                else -> Unit
++            }
++        }
++
++        if (highlighted) {
++            Box(
++                modifier =
++                    Modifier
++                        .align(Alignment.TopEnd)
++                        .padding(6.dp)
++                        .size(8.dp)
++                        .clip(CircleShape)
++                        .background(MaterialTheme.colorScheme.primary),
++            )
++        }
++
++        val activeMenu = expandedMenu
++        DropdownMenu(
++            expanded = activeMenu != null,
++            onDismissRequest = { expandedMenu = null },
++        ) {
++            for (item in activeMenu?.items().orEmpty()) {
++                when (item) {
++                    BrowserToolbarMenuDivider -> HorizontalDivider()
++                    is BrowserToolbarMenuButton -> {
++                        val label =
++                            when (val text = item.text) {
++                                is BrowserToolbarMenuButton.Text.StringText -> text.text
++                                is BrowserToolbarMenuButton.Text.StringResText -> stringResource(text.resourceId)
++                            }
++                        DropdownMenuItem(
++                            text = { Text(label) },
++                            leadingIcon =
++                                item.icon?.let { icon ->
++                                    {
++                                        when (icon) {
++                                            is BrowserToolbarMenuButton.Icon.DrawableResIcon -> {
++                                                Icon(
++                                                    painter = painterResource(icon.resourceId),
++                                                    contentDescription = null,
++                                                    modifier = Modifier.size(20.dp),
++                                                )
++                                            }
++                                            is BrowserToolbarMenuButton.Icon.DrawableIcon -> {
++                                                val bmp = remember(icon.drawable) {
++                                                    icon.drawable.toBitmap().asImageBitmap()
++                                                }
++                                                Image(
++                                                    bitmap = bmp,
++                                                    contentDescription = null,
++                                                    modifier = Modifier.size(20.dp),
++                                                )
++                                            }
++                                        }
++                                    }
++                                },
++                            enabled = item.onClick != null,
++                            onClick = {
++                                expandedMenu = null
++                                val clickEvent = item.onClick
++                                if (clickEvent is PatchToolbarEvent) {
++                                    onPatchToolbarEvent(clickEvent)
++                                }
++                            },
++                        )
++                    }
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun TabCounterPill(
++    count: Int,
++    isPrivate: Boolean,
++    onClick: () -> Unit,
++) {
++    Box(
++        modifier = Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick),
++        contentAlignment = Alignment.Center,
++    ) {
++        Box(
++            modifier =
++                Modifier
++                    .size(20.dp)
++                    .border(
++                        width = 1.8.dp,
++                        color = if (isPrivate) MaterialTheme.colorScheme.tertiary else LocalContentColor.current,
++                        shape = RoundedCornerShape(4.dp),
++                    ),
++            contentAlignment = Alignment.Center,
++        ) {
++            Text(
++                text = if (count > 99) ":D" else count.toString(),
++                fontSize = 11.sp,
++                fontWeight = FontWeight.Bold,
++                color = if (isPrivate) MaterialTheme.colorScheme.tertiary else LocalContentColor.current,
++            )
++        }
++    }
++}
++
++@Composable
++private fun SecondaryWindowBottomBar(
++    activeTab: TabSessionState?,
++    tabCount: Int,
++    onBack: () -> Unit,
++    onForward: () -> Unit,
++    onNewTab: () -> Unit,
++    onTabSwitcher: () -> Unit,
++    onMenu: () -> Unit,
++) {
++    HorizontalDivider()
++    Row(
++        modifier = Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface),
++        horizontalArrangement = Arrangement.SpaceEvenly,
++        verticalAlignment = Alignment.CenterVertically,
++    ) {
++        IconButton(onClick = onBack, enabled = activeTab?.content?.canGoBack == true) {
++            Icon(
++                painter = painterResource(iconsR.drawable.mozac_ic_back_24),
++                contentDescription = stringResource(R.string.browser_menu_back),
++            )
++        }
++        IconButton(onClick = onForward, enabled = activeTab?.content?.canGoForward == true) {
++            Icon(
++                painter = painterResource(iconsR.drawable.mozac_ic_forward_24),
++                contentDescription = stringResource(R.string.browser_menu_forward),
++            )
++        }
++        IconButton(onClick = onNewTab) {
++            Icon(
++                painter = painterResource(iconsR.drawable.mozac_ic_plus_24),
++                contentDescription = stringResource(R.string.add_tab),
++            )
++        }
++        TabCounterPill(
++            count = tabCount,
++            isPrivate = activeTab?.content?.private == true,
++            onClick = onTabSwitcher,
++        )
++        IconButton(onClick = onMenu) {
++            Icon(
++                painter = painterResource(iconsR.drawable.mozac_ic_more_vertical_round_24),
++                contentDescription = stringResource(R.string.content_description_menu),
++            )
++        }
++    }
++}
++
++@Composable
++private fun SecondaryWindowMenuDropdown(
++    expanded: Boolean,
++    onDismiss: () -> Unit,
++    activeTab: TabSessionState?,
++    isPrivateMode: Boolean,
++    onNewTab: () -> Unit,
++    onNewPrivateTab: () -> Unit,
++    onToggleDesktopSite: () -> Unit,
++    onShare: () -> Unit,
++    onMoveToMainWindow: () -> Unit,
++    onCloseWindow: () -> Unit,
++) {
++    DropdownMenu(
++        expanded = expanded,
++        onDismissRequest = onDismiss,
++    ) {
++        CompositionLocalProvider(LocalDismissMainMenu provides onDismiss) {
++            Column(modifier = Modifier.width(260.dp)) {
++                PatchFeatureHooks.all.forEach { it.MainMenuItems(MenuAccessPoint.Browser) }
++            }
++        }
++        HorizontalDivider()
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.add_tab)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_plus_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onNewTab()
++            },
++        )
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.add_private_tab)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_private_mode_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onNewPrivateTab()
++            },
++        )
++        if (activeTab != null) {
++            val isDesktop = activeTab.content.desktopMode
++            DropdownMenuItem(
++                text = {
++                    Text(
++                        if (isDesktop) {
++                            stringResource(R.string.multi_window_request_mobile_site)
++                        } else {
++                            stringResource(R.string.browser_menu_desktop_site)
++                        },
++                    )
++                },
++                leadingIcon = {
++                    Icon(
++                        painterResource(
++                            if (isDesktop) {
++                                iconsR.drawable.mozac_ic_device_mobile_24
++                            } else {
++                                iconsR.drawable.mozac_ic_device_desktop_24
++                            },
++                        ),
++                        contentDescription = null,
++                    )
++                },
++                onClick = {
++                    onDismiss()
++                    onToggleDesktopSite()
++                },
++            )
++            DropdownMenuItem(
++                text = { Text(stringResource(R.string.browser_menu_share)) },
++                leadingIcon = {
++                    Icon(painterResource(iconsR.drawable.mozac_ic_share_android_24), contentDescription = null)
++                },
++                onClick = {
++                    onDismiss()
++                    onShare()
++                },
++            )
++            DropdownMenuItem(
++                text = { Text(stringResource(R.string.multi_window_move_tab_to_main)) },
++                leadingIcon = {
++                    Icon(painterResource(iconsR.drawable.mozac_ic_external_link_24), contentDescription = null)
++                },
++                onClick = {
++                    onDismiss()
++                    onMoveToMainWindow()
++                },
++            )
++        }
++        HorizontalDivider()
++        DropdownMenuItem(
++            text = {
++                Text(
++                    text = stringResource(R.string.multi_window_close_window),
++                    color = if (isPrivateMode) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
++                )
++            },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_cross_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onCloseWindow()
++            },
++        )
++    }
++}
++
++@Composable
++private fun SecondaryWindowTabsSheet(
++    tabs: List<TabSessionState>,
++    activeTabId: String?,
++    onSelectTab: (String) -> Unit,
++    onCloseTab: (String) -> Unit,
++    onMoveToMainWindow: (String) -> Unit,
++    onNewTab: (isPrivate: Boolean) -> Unit,
++) {
++    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
++        Row(
++            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
++            horizontalArrangement = Arrangement.SpaceBetween,
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            Text(
++                text = stringResource(R.string.multi_window_window_tabs_title, tabs.size),
++                style = MaterialTheme.typography.titleMedium,
++            )
++            Row {
++                TextButton(onClick = { onNewTab(false) }) {
++                    Text(stringResource(R.string.add_tab))
++                }
++                TextButton(onClick = { onNewTab(true) }) {
++                    Text(stringResource(R.string.add_private_tab))
++                }
++            }
++        }
++        HorizontalDivider()
++        LazyColumn(modifier = Modifier.fillMaxWidth()) {
++            items(tabs, key = { it.id }) { tab ->
++                val isSelected = tab.id == activeTabId
++                Row(
++                    modifier =
++                        Modifier
++                            .fillMaxWidth()
++                            .background(
++                                if (isSelected) {
++                                    MaterialTheme.colorScheme.secondaryContainer
++                                } else {
++                                    Color.Transparent
++                                },
++                            )
++                            .clickable { onSelectTab(tab.id) }
++                            .padding(horizontal = 16.dp, vertical = 10.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    val tabBitmap = tab.content.icon
++                    if (tabBitmap != null) {
++                        Image(
++                            bitmap = tabBitmap.asImageBitmap(),
++                            contentDescription = null,
++                            modifier = Modifier.size(20.dp),
++                        )
++                    } else {
++                        Favicon(
++                            url = tab.content.url,
++                            size = 20.dp,
++                        )
++                    }
++                    Spacer(modifier = Modifier.width(12.dp))
++                    Column(modifier = Modifier.weight(1f)) {
++                        Text(
++                            text = tab.content.title.ifBlank { tab.content.url },
++                            maxLines = 1,
++                            overflow = TextOverflow.Ellipsis,
++                            style = MaterialTheme.typography.bodyMedium,
++                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
++                        )
++                        Text(
++                            text = tab.content.url,
++                            maxLines = 1,
++                            overflow = TextOverflow.Ellipsis,
++                            style = MaterialTheme.typography.bodySmall,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        )
++                    }
++                    IconButton(onClick = { onMoveToMainWindow(tab.id) }) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_external_link_24),
++                            contentDescription = stringResource(R.string.multi_window_move_tab_to_main),
++                        )
++                    }
++                    IconButton(onClick = { onCloseTab(tab.id) }) {
++                        Icon(
++                            painter = painterResource(iconsR.drawable.mozac_ic_cross_20),
++                            contentDescription = stringResource(R.string.close_tab),
++                        )
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
+new file mode 100644
+index 00000000..4dc01ad3
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<resources>
++    <string name="multi_window_new_window">Nuova finestra</string>
++    <string name="multi_window_move_tab">Sposta in nuova finestra</string>
++    <string name="multi_window_move_tab_to_main">Sposta nella finestra principale</string>
++    <string name="multi_window_close_window">Chiudi finestra</string>
++    <string name="multi_window_window_tabs_title">Schede finestra (%1$d)</string>
++    <string name="multi_window_request_mobile_site">Passa al sito mobile</string>
++    <string name="multi_window_clear_url">Cancella indirizzo</string>
++</resources>
+diff --git a/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
+new file mode 100644
+index 00000000..e5f26e32
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
+@@ -0,0 +1,13 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
++    <string name="multi_window_new_window">New window</string>
++    <string name="multi_window_move_tab">Move to new window</string>
++    <string name="multi_window_move_tab_to_main">Move to main window</string>
++    <string name="multi_window_close_window">Close window</string>
++    <string name="multi_window_window_tabs_title">Window tabs (%1$d)</string>
++    <string name="multi_window_request_mobile_site">Switch to mobile site</string>
++    <string name="multi_window_clear_url">Clear address</string>
++</resources>
+diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
+new file mode 100644
+index 00000000..9c67d1b6
+--- /dev/null
++++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
+@@ -0,0 +1,130 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.view.KeyEvent
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class MultiWindowTest {
++    @Test
++    fun `shouldRedirectHomeLaunch opens secondary window for Phone plus DeX or split-screen tasks`() {
++        // No live HomeActivity yet -> stay primary.
++        assertEquals(
++            HomeLaunchAction.KEEP_PRIMARY,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = false,
++                primaryTaskId = null,
++                currentTaskId = 10,
++                isRecreating = false,
++            ),
++        )
++
++        // Configuration/foldable recreation on same task -> stay primary.
++        assertEquals(
++            HomeLaunchAction.KEEP_PRIMARY,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = true,
++                primaryTaskId = 10,
++                currentTaskId = 10,
++                isRecreating = true,
++            ),
++        )
++
++        // Fresh HomeActivity launched in same task -> forward to primary.
++        assertEquals(
++            HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = true,
++                primaryTaskId = 10,
++                currentTaskId = 10,
++                isRecreating = false,
++            ),
++        )
++
++        // Launched on a different task/display (e.g. Phone while DeX is running, or split-screen) -> secondary window.
++        assertEquals(
++            HomeLaunchAction.OPEN_SECONDARY_WINDOW,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = true,
++                primaryTaskId = 10,
++                currentTaskId = 25,
++                isRecreating = false,
++            ),
++        )
++    }
++
++    @Test
++    fun `MultiWindowStateRegistry enforces single-owner isolation across windows`() {
++        val registry = MultiWindowStateRegistry()
++        registry.openWindow("w1")
++        registry.claimTab("w1", "t1", select = true)
++        registry.claimTab("w1", "t2", select = false)
++        assertTrue(registry.isTabInSecondaryWindow("t1"))
++        assertEquals("w1", registry.ownerWindowOf("t2"))
++        assertEquals("t1", registry.getWindow("w1")?.selectedTabId)
++
++        // Transferring t1 to w2 cleanly removes it from w1 and advances w1 selection to t2.
++        registry.claimTab("w2", "t1", select = true)
++        assertEquals(listOf("t2"), registry.getWindow("w1")?.tabIds)
++        assertEquals("t2", registry.getWindow("w1")?.selectedTabId)
++        assertEquals(listOf("t1"), registry.getWindow("w2")?.tabIds)
++        assertEquals("w2", registry.ownerWindowOf("t1"))
++
++        // Closing t2 leaves w1 empty and removes t2 from secondary set.
++        registry.removeTab("t2")
++        assertFalse(registry.isTabInSecondaryWindow("t2"))
++        assertNull(registry.getWindow("w1")?.selectedTabId)
++    }
++
++    @Test
++    fun `MultiWindowStateRegistry reorders, prunes, and picks fallback primary tab`() {
++        val registry = MultiWindowStateRegistry()
++        registry.claimTab("w1", "s1", select = true)
++        registry.claimTab("w1", "s2", select = false)
++        registry.claimTab("w1", "s3", select = false)
++
++        registry.moveTab("w1", tabId = "s3", targetId = "s1", placeAfter = false)
++        assertEquals(listOf("s3", "s1", "s2"), registry.getWindow("w1")?.tabIds)
++
++        val fallback =
++            registry.resolveFallbackPrimaryTabId(
++                allTabIds = listOf("s1", "p1", "p2", "s2"),
++                preferredPrivate = false,
++                isPrivate = { it == "p1" },
++            )
++        assertEquals("p2", fallback)
++
++        assertTrue(registry.pruneClosedTabs(existingTabIds = setOf("s1", "p1", "p2")))
++        assertEquals(listOf("s1"), registry.getWindow("w1")?.tabIds)
++        assertEquals("s1", registry.getWindow("w1")?.selectedTabId)
++
++        assertEquals(listOf("s1"), registry.closeWindow("w1"))
++        assertFalse(registry.isTabInSecondaryWindow("s1"))
++    }
++
++    @Test
++    fun `isNewWindowShortcut recognizes Ctrl+N only`() {
++        assertTrue(isNewWindowShortcut(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON))
++        assertFalse(isNewWindowShortcut(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON))
++        assertFalse(isNewWindowShortcut(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON))
++    }
++
++    @Test
++    fun `resolveAddressInput distinguishes urls from search terms`() {
++        assertEquals("about:home", resolveAddressInput("   ") { "https://search?q=$it" })
++        assertEquals("https://mozilla.org", resolveAddressInput("mozilla.org") { "https://search?q=$it" })
++        assertEquals("http://localhost:8080", resolveAddressInput("http://localhost:8080") { "https://search?q=$it" })
++        assertEquals("https://search?q=firefox android", resolveAddressInput("firefox android") { "https://search?q=$it" })
++    }
++
++    @Test
++    fun `GIVEN multi-window patch is applied THEN MultiWindowFeature is registered`() {
++        assertTrue(MultiWindowFeature in PatchFeatureHooks.all)
++    }
++}

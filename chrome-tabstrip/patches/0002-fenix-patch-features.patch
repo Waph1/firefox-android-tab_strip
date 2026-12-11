@@ -1,3 +1,44 @@
+diff --git a/mobile/android/fenix/app/src/main/AndroidManifest.xml b/mobile/android/fenix/app/src/main/AndroidManifest.xml
+index 221b8484..1ec7eabd 100644
+--- a/mobile/android/fenix/app/src/main/AndroidManifest.xml
++++ b/mobile/android/fenix/app/src/main/AndroidManifest.xml
+@@ -88,6 +88,10 @@
+             android:shell="true"
+             tools:targetApi="29" />
+ 
++        <property
++            android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
++            android:value="true" />
++
+         <!--
+           We inherited this entry (${applicationId}.App) from Fennec. We need to keep this as our
+           main launcher to avoid launcher icons on the home screen disappearing for all our users.
+@@ -518,7 +522,7 @@
+             android:theme="@style/SplashScreenThemeBase"
+             android:exported="true"
+             android:configChanges="keyboard|keyboardHidden|mcc|mnc|orientation|screenSize|layoutDirection|smallestScreenSize|screenLayout"
+-            android:launchMode="singleTask"
++            android:launchMode="standard"
+             android:resizeableActivity="true"
+             android:supportsPictureInPicture="true"
+             android:windowSoftInputMode="adjustResize">
+@@ -556,6 +560,16 @@
+             </intent-filter>
+         </activity>
+ 
++        <activity
++            android:name=".patchfeatures.SecondaryBrowserActivity"
++            android:theme="@style/NormalTheme"
++            android:exported="false"
++            android:configChanges="keyboard|keyboardHidden|mcc|mnc|orientation|screenSize|layoutDirection|smallestScreenSize|screenLayout"
++            android:launchMode="standard"
++            android:resizeableActivity="true"
++            android:supportsPictureInPicture="true"
++            android:windowSoftInputMode="adjustResize" />
++
+         <activity
+             android:name=".customtabs.ExternalAppBrowserActivity"
+             android:autoRemoveFromRecents="false"
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
 index 81166bea..c4f90704 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
@@ -36,7 +77,7 @@ index 81166bea..c4f90704 100644
          val riskLevel = getRiskLevel(improvedErrorType)
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index 0e63b5ba..1eb3b482 100644
+index d79cd357..c9cc3b82 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 @@ -20,7 +20,9 @@ import android.text.format.DateUtils
@@ -49,7 +90,7 @@ index 0e63b5ba..1eb3b482 100644
  import android.view.MotionEvent
  import android.view.View
  import android.view.ViewConfiguration
-@@ -184,6 +186,7 @@ import org.mozilla.fenix.nimbus.FxNimbus
+@@ -185,6 +187,7 @@ import org.mozilla.fenix.nimbus.FxNimbus
  import org.mozilla.fenix.onboarding.ensureMarketingChannelExists
  import org.mozilla.fenix.onboarding.seedOnboardingCompletedTimestampForDebugIfNeeded
  import org.mozilla.fenix.pbmlock.DefaultPrivateBrowsingLockStorage
@@ -57,7 +98,34 @@ index 0e63b5ba..1eb3b482 100644
  import org.mozilla.fenix.pbmlock.PrivateBrowsingLockFeature
  import org.mozilla.fenix.perf.DefaultStartupPathProvider
  import org.mozilla.fenix.perf.MarkersActivityLifecycleCallbacks
-@@ -523,6 +526,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -453,6 +456,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+ 
+     // Tracker for contextual menu (Copy|Search|Select all|etc...)
+     private var actionMode: ActionMode? = null
++    private var redirectedToSecondaryWindow = false
+ 
+     private val startupPathProvider: StartupPathProvider = DefaultStartupPathProvider()
+     private lateinit var startupTypeTelemetry: StartupTypeTelemetry
+@@ -498,6 +502,18 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+ 
+     @Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
+     final override fun onCreate(savedInstanceState: Bundle?) {
++        if (
++            this !is ExternalAppBrowserActivity &&
++                PatchFeatureHooks.shouldRedirectToSecondaryWindow(this, savedInstanceState)
++        ) {
++            redirectedToSecondaryWindow = true
++            setTheme(R.style.NormalTheme)
++            super.onCreate(savedInstanceState)
++            PatchFeatureHooks.launchRedirectedSecondaryWindow(this)
++            finish()
++            return
++        }
++
+         // DO NOT MOVE ANYTHING ABOVE THIS getProfilerTime CALL.
+         val startTimeProfiler = components.core.engine.profiler?.getProfilerTime()
+ 
+@@ -526,6 +542,7 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          // Custom tabs never show the tab strip, nor look for updates.
          if (this !is ExternalAppBrowserActivity) {
              SelfUpdater(this).start()
@@ -65,7 +133,53 @@ index 0e63b5ba..1eb3b482 100644
          }
  
          // Checks if Activity is currently in PiP mode if launched from external intents, then exits it
-@@ -1389,6 +1393,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -992,9 +1009,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+     }
+ 
+     final override fun onPause() {
+-        // We should return to the browser if there were normal tabs when we left the app
++        // We should return to the browser if there were normal tabs in the primary window when we left the app
+         components.settings.shouldReturnToBrowser =
+-            components.core.store.state.getNormalOrPrivateTabs(private = false).isNotEmpty()
++            components.core.store.state
++                .getNormalOrPrivateTabs(private = false)
++                .any { !PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+ 
+         lifecycleScope.launch(IO) {
+             val desktopFolders =
+@@ -1025,6 +1044,13 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+         BrowsersCache.resetAll()
+     }
+ 
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        if (this !is ExternalAppBrowserActivity && !redirectedToSecondaryWindow) {
++            PatchFeatureHooks.activityFocusChanged(this, hasFocus)
++        }
++    }
++
+     override fun onProvideAssistContent(outContent: AssistContent?) {
+         super.onProvideAssistContent(outContent)
+         val currentTabUrl = components.core.store.state.selectedTab?.content?.url
+@@ -1033,9 +1059,17 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+ 
+     @CallSuper
+     override fun onDestroy() {
++        if (redirectedToSecondaryWindow) {
++            super.onDestroy()
++            return
++        }
++
+         val startTimeProfiler = components.core.engine.profiler?.getProfilerTime()
+ 
+         super.onDestroy()
++        if (this !is ExternalAppBrowserActivity) {
++            PatchFeatureHooks.activityDestroyed(this)
++        }
+ 
+         // Diagnostic breadcrumb for "Display already aquired" crash:
+         // https://github.com/mozilla-mobile/android-components/issues/7960
+@@ -1416,6 +1450,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -74,7 +188,7 @@ index 0e63b5ba..1eb3b482 100644
          // The KEYCODE_MENU event is handled here instead of onKeyDown or onKeyUp because
          // after navigating to another fragment like Settings or Bookmarks, and then back this
          // key event is somehow getting consumed before it reaches onKeyDown or onKeyUp.
-@@ -1408,6 +1414,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1435,6 +1471,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          return super.dispatchKeyEvent(event)
      }
  
@@ -90,8 +204,80 @@ index 0e63b5ba..1eb3b482 100644
      final override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
          // Inspired by
          // https://searchfox.org/mozilla-esr68/source/mobile/android/base/java/org/mozilla/gecko/BrowserApp.java#584-613
+@@ -1778,6 +1823,12 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+     }
+ 
+     private fun openPopup(webExtensionState: WebExtensionState) {
++        if (this !is ExternalAppBrowserActivity && !PatchFeatureHooks.isPrimaryWindowFocused(this)) {
++            return
++        }
++        if (PatchFeatureHooks.extensionPopupOpened(this, webExtensionState)) {
++            return
++        }
+         val action =
+             NavGraphDirections.actionGlobalWebExtensionActionPopupFragment(
+                 webExtensionId = webExtensionState.id,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
+index f83d4d5d..95afee29 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
+@@ -138,7 +138,15 @@ class IntentReceiverActivity : Activity() {
+ 
+     /** Opens [HomeActivity] without forwarding the incoming intent. */
+     private fun launchHome() {
+-        startActivityAndFinish(Intent(this, HomeActivity::class.java))
++        val intent =
++            Intent(this, HomeActivity::class.java).apply {
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
++                )
++            }
++        startActivityAndFinish(intent)
+     }
+ 
+     /** Returns whether onboarding is complete. If onboarding is disabled, it is treated as onboarded. */
+@@ -160,6 +168,13 @@ class IntentReceiverActivity : Activity() {
+     @VisibleForTesting
+     internal fun launch(intent: Intent, intentProcessorType: IntentProcessorType) {
+         intent.setClassName(applicationContext, intentProcessorType.activityClassName)
++        if (intentProcessorType.activityClassName == HomeActivity::class.java.name) {
++            intent.addFlags(
++                Intent.FLAG_ACTIVITY_NEW_TASK or
++                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
++            )
++        }
+ 
+         if (!intent.hasExtra(HomeActivity.OPEN_TO_BROWSER)) {
+             intent.putExtra(
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/bindings/HomepageTabBinding.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/bindings/HomepageTabBinding.kt
+index 3d5a5fad..695b3c25 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/bindings/HomepageTabBinding.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/bindings/HomepageTabBinding.kt
+@@ -20,6 +20,7 @@ import org.mozilla.fenix.browser.browsingmode.BrowsingModeManager
+ import org.mozilla.fenix.components.AppStore
+ import org.mozilla.fenix.components.HomepageAsANewTabPreferencesRepository
+ import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ 
+ /**
+  * A binding for adding a homepage ("about:home") tab whenever there are no tabs for the current browsing mode on cold
+@@ -50,7 +51,10 @@ class HomepageTabBinding(
+         combine(
+                 flow
+                     .filter { repository.getHomepageAsANewTabEnabled() && it.restoreComplete }
+-                    .map { it.getNormalOrPrivateTabs(private = isPrivate).isEmpty() },
++                    .map {
++                        it.getNormalOrPrivateTabs(private = isPrivate)
++                            .none { tab -> !PatchFeatureHooks.isTabInAnotherWindow(tab.id) }
++                    },
+                 appStore.flow().map { it.isTabsTrayVisible },
+             ) { hasNoTabs, isTabsTrayVisible ->
+                 hasNoTabs && !isTabsTrayVisible
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
-index 96b3c8c8..8aa56a18 100644
+index 96b3c8c8..34ad4b7e 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
 @@ -235,10 +235,12 @@ import org.mozilla.fenix.ext.requireComponents
@@ -127,11 +313,37 @@ index 96b3c8c8..8aa56a18 100644
                  onTabCounterClick = { onTabCounterClicked(appStore.state.mode) },
              )
          }
+@@ -2127,9 +2135,12 @@ abstract class BaseBrowserFragment :
+                 .distinctUntilChanged()
+                 .collect { restored ->
+                     if (restored) {
+-                        // Once tab restoration is complete, if there are no tabs to show in the browser, go home
++                        // Once tab restoration is complete, if there are no tabs in the primary window, go home
+                         val isPrivate = requireComponents.appStore.state.mode.isPrivate
+-                        val tabs = store.state.getNormalOrPrivateTabs(isPrivate)
++                        val tabs =
++                            store.state
++                                .getNormalOrPrivateTabs(isPrivate)
++                                .filterNot { PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+                         if (tabs.isEmpty() || store.state.selectedTabId == null) {
+                             navController.popBackStack(R.id.homeFragment, false)
+                         }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-index 789bea63..5d2e80ad 100644
+index 789bea63..5229e8c7 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
-@@ -96,6 +96,10 @@ import org.mozilla.fenix.R
+@@ -82,8 +82,10 @@ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.sp
+ import androidx.core.text.BidiFormatter
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.onStart
+ import kotlinx.coroutines.launch
+ import mozilla.components.browser.state.selector.getNormalOrPrivateTabs
+ import mozilla.components.browser.state.state.BrowserState
+@@ -96,6 +98,10 @@ import org.mozilla.fenix.R
  import org.mozilla.fenix.compose.Favicon
  import org.mozilla.fenix.compose.ext.isItemPartiallyVisible
  import org.mozilla.fenix.home.ui.getAttr
@@ -142,7 +354,34 @@ index 789bea63..5d2e80ad 100644
  import org.mozilla.fenix.tabstray.browser.compose.ReorderableDragItemContainer
  import org.mozilla.fenix.tabstray.browser.compose.createListReorderState
  import org.mozilla.fenix.tabstray.browser.compose.detectListPressAndDrag
-@@ -168,7 +172,8 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
+@@ -148,14 +154,24 @@ internal fun rememberTabStripModeToggle(
+ ): TabStripModeToggle? {
+     val toggle by
+         remember(browserStore, isPrivateMode) {
+-                browserStore.stateFlow.map { it.toTabStripModeToggle(isPrivateMode) }.distinctUntilChanged()
++                combine(
++                    browserStore.stateFlow,
++                    PatchFeatureHooks.windowTabsChanged.onStart { emit(Unit) },
++                ) { state, _ ->
++                    state.toTabStripModeToggle(isPrivateMode)
++                }
++                    .distinctUntilChanged()
+             }
+             .collectAsState(initial = browserStore.state.toTabStripModeToggle(isPrivateMode))
+     return toggle
+ }
+ 
+-internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStripModeToggle? =
++internal fun BrowserState.toTabStripModeToggle(
++    isPrivateMode: Boolean,
++    isTabIncluded: (String) -> Boolean = { !PatchFeatureHooks.isTabInAnotherWindow(it) },
++): TabStripModeToggle? =
+     getNormalOrPrivateTabs(private = !isPrivateMode)
++        .filter { isTabIncluded(it.id) }
+         .maxByOrNull { it.lastAccess }
+         ?.let { TabStripModeToggle(tabId = it.id, url = it.content.url) }
+ 
+@@ -168,7 +184,8 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
   *   the finger, then they resize;
   * - new tabs slide up into the strip and closed tabs slide down out of it;
   * - the new tab button follows the last tab and sticks to the end of the strip when tabs overflow;
@@ -152,7 +391,7 @@ index 789bea63..5d2e80ad 100644
   *
   * @param state The [TabStripState] to render.
   * @param colors The [TabStripColors] to use.
-@@ -179,6 +184,7 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
+@@ -179,6 +196,7 @@ internal fun BrowserState.toTabStripModeToggle(isPrivateMode: Boolean): TabStrip
   * @param onSelectedTabClick Invoked when a tab, or the browsing mode toggle, is clicked.
   * @param onMove Invoked when a tab is moved by dragging it.
   * @param onTabCounterClick Invoked when the tab counter is clicked.
@@ -160,7 +399,7 @@ index 789bea63..5d2e80ad 100644
   */
  @Composable
  @Suppress("LongParameterList")
-@@ -192,6 +198,7 @@ internal fun ChromeStyleTabStripContent(
+@@ -192,6 +210,7 @@ internal fun ChromeStyleTabStripContent(
      onSelectedTabClick: (tabId: String, url: String) -> Unit,
      onMove: (tabId: String, targetId: String, placeAfter: Boolean) -> Unit,
      onTabCounterClick: () -> Unit,
@@ -168,7 +407,7 @@ index 789bea63..5d2e80ad 100644
  ) {
      Row(
          modifier =
-@@ -213,6 +220,7 @@ internal fun ChromeStyleTabStripContent(
+@@ -213,6 +232,7 @@ internal fun ChromeStyleTabStripContent(
                  onCloseTabClick = onCloseTabClick,
                  onSelectedTabClick = onSelectedTabClick,
                  onMove = onMove,
@@ -176,7 +415,7 @@ index 789bea63..5d2e80ad 100644
              )
  
              IconButton(onClick = onAddTabClick, contentDescription = stringResource(R.string.add_tab)) {
-@@ -253,15 +261,22 @@ private fun ChromeStyleTabsList(
+@@ -253,15 +273,22 @@ private fun ChromeStyleTabsList(
      onCloseTabClick: (id: String, isPrivate: Boolean) -> Unit,
      onSelectedTabClick: (tabId: String, url: String) -> Unit,
      onMove: (tabId: String, targetId: String, placeAfter: Boolean) -> Unit,
@@ -202,7 +441,7 @@ index 789bea63..5d2e80ad 100644
              }
  
          // Like Chrome, keep the tabs width for a moment after a tab is closed from the strip so that the close button
-@@ -281,6 +296,9 @@ private fun ChromeStyleTabsList(
+@@ -281,6 +308,9 @@ private fun ChromeStyleTabsList(
  
          val newTabIds = rememberNewTabIds(state.tabs)
  
@@ -212,7 +451,7 @@ index 789bea63..5d2e80ad 100644
          val reorderState =
              createListReorderState(
                  listState = listState,
-@@ -291,12 +309,15 @@ private fun ChromeStyleTabsList(
+@@ -291,12 +321,15 @@ private fun ChromeStyleTabsList(
                          movedTab.index < adjacentTab.index,
                      )
                  },
@@ -229,7 +468,7 @@ index 789bea63..5d2e80ad 100644
                      .detectListPressAndDrag(
                          reorderState = reorderState,
                          listState = listState,
-@@ -308,36 +329,54 @@ private fun ChromeStyleTabsList(
+@@ -308,36 +341,54 @@ private fun ChromeStyleTabsList(
              verticalAlignment = Alignment.Bottom,
          ) {
              itemsIndexed(
@@ -314,7 +553,7 @@ index 789bea63..5d2e80ad 100644
                  }
              }
          }
-@@ -347,8 +386,8 @@ private fun ChromeStyleTabsList(
+@@ -347,8 +398,8 @@ private fun ChromeStyleTabsList(
              // for tabs opened from any other place, e.g. the tabs tray or a link.
              val lastTabId = state.tabs.last().id
              LaunchedEffect(lastTabId) {
@@ -325,7 +564,7 @@ index 789bea63..5d2e80ad 100644
                  }
              }
  
-@@ -360,7 +399,8 @@ private fun ChromeStyleTabsList(
+@@ -360,7 +411,8 @@ private fun ChromeStyleTabsList(
                          listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == selectedTab.id }
  
                      if (selectedItemInfo == null || listState.isItemPartiallyVisible(selectedItemInfo)) {
@@ -335,7 +574,7 @@ index 789bea63..5d2e80ad 100644
                      }
                  }
              }
-@@ -398,6 +438,11 @@ private fun ChromeStyleTabItem(
+@@ -398,6 +450,11 @@ private fun ChromeStyleTabItem(
      backgroundColors: TabStripColors.TabColors,
      onCloseTabClick: (id: String, isPrivate: Boolean) -> Unit,
      onSelectedTabClick: (id: String, url: String) -> Unit,
@@ -347,7 +586,7 @@ index 789bea63..5d2e80ad 100644
      modifier: Modifier = Modifier,
  ) {
      val folioColor = backgroundColors.get(isActive = true)
-@@ -434,117 +479,135 @@ private fun ChromeStyleTabItem(
+@@ -434,117 +491,135 @@ private fun ChromeStyleTabItem(
  
      val closeTabLabel = stringResource(R.string.close_tab)
  
@@ -575,14 +814,14 @@ index 789bea63..5d2e80ad 100644
          }
      }
  }
-@@ -734,3 +797,5 @@ private fun Modifier.fadingEdge(
+@@ -734,3 +809,5 @@ private fun Modifier.fadingEdge(
                  drawRect(brush = brush, blendMode = BlendMode.DstIn)
              }
          }
 +
 +private fun TabStripItem.toTabStripTabInfo() = TabStripTabInfo(id, title, url, isPrivate, isSelected)
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
-index 22c53525..b7fb56c0 100644
+index 22c53525..af197507 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStrip.kt
 @@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
@@ -593,16 +832,20 @@ index 22c53525..b7fb56c0 100644
  import androidx.compose.ui.res.dimensionResource
  import androidx.compose.ui.res.painterResource
  import androidx.compose.ui.res.stringResource
-@@ -65,6 +66,8 @@ import androidx.compose.ui.unit.dp
+@@ -63,8 +64,12 @@ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.coerceIn
+ import androidx.compose.ui.unit.dp
  import androidx.core.text.BidiFormatter
++import kotlinx.coroutines.flow.combine
  import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.onStart
  import mozilla.components.browser.state.action.TabListAction
 +import mozilla.components.browser.state.selector.findTab
 +import mozilla.components.browser.state.selector.getNormalOrPrivateTabs
  import mozilla.components.browser.state.state.createTab
  import mozilla.components.browser.state.store.BrowserStore
  import mozilla.components.compose.base.button.IconButton
-@@ -74,6 +77,7 @@ import mozilla.components.compose.base.theme.Theme
+@@ -74,6 +79,7 @@ import mozilla.components.compose.base.theme.Theme
  import mozilla.components.compose.base.theme.ThemedValue
  import mozilla.components.compose.base.theme.ThemedValueProvider
  import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
@@ -610,7 +853,7 @@ index 22c53525..b7fb56c0 100644
  import mozilla.components.feature.tabs.TabsUseCases
  import mozilla.components.support.utils.KeyboardState
  import mozilla.components.support.utils.keyboardAsState
-@@ -85,6 +89,7 @@ import org.mozilla.fenix.components.components
+@@ -85,6 +91,7 @@ import org.mozilla.fenix.components.components
  import org.mozilla.fenix.compose.Favicon
  import org.mozilla.fenix.compose.HorizontalFadingEdgeBox
  import org.mozilla.fenix.compose.ext.isItemPartiallyVisible
@@ -618,7 +861,7 @@ index 22c53525..b7fb56c0 100644
  import org.mozilla.fenix.tabstray.browser.compose.ReorderableDragItemContainer
  import org.mozilla.fenix.tabstray.browser.compose.createListReorderState
  import org.mozilla.fenix.tabstray.browser.compose.detectListPressAndDrag
-@@ -111,9 +116,11 @@ private val tabStripIconSize
+@@ -111,9 +118,11 @@ private val tabStripIconSize
   * @param browserStore The [BrowserStore] instance used to observe tabs state.
   * @param appStore The [AppStore] instance used to observe browsing mode.
   * @param tabsUseCases The [TabsUseCases] instance to perform tab actions.
@@ -630,7 +873,7 @@ index 22c53525..b7fb56c0 100644
   * @param onLastTabClose Invoked when the last remaining open tab is closed.
   * @param onSelectedTabClick Invoked when a tab is selected.
   * @param onTabCounterClick Invoked when tab counter is clicked.
-@@ -126,9 +133,11 @@ fun TabStrip(
+@@ -126,9 +135,11 @@ fun TabStrip(
      browserStore: BrowserStore = components.core.store,
      appStore: AppStore = components.appStore,
      tabsUseCases: TabsUseCases = components.useCases.tabsUseCases,
@@ -642,7 +885,27 @@ index 22c53525..b7fb56c0 100644
      onLastTabClose: (isPrivate: Boolean) -> Unit,
      onSelectedTabClick: (url: String) -> Unit,
      onTabCounterClick: () -> Unit,
-@@ -168,6 +177,9 @@ fun TabStrip(
+@@ -138,13 +149,16 @@ fun TabStrip(
+     }
+         .collectAsState(initial = false)
+     val state by remember {
+-        browserStore.stateFlow.map {
+-            it.toTabStripState(
++        combine(
++            browserStore.stateFlow,
++            PatchFeatureHooks.windowTabsChanged.onStart { emit(Unit) },
++        ) { browserState, _ ->
++            browserState.toTabStripState(
+                 isSelectDisabled = isSelectDisabled,
+                 isPossiblyPrivateMode = isPossiblyPrivateMode,
+                 addTab = onAddTabClick,
+                 closeTab = { isPrivate, numberOfTabs ->
+-                    it.selectedTabId?.let { selectedTabId ->
++                    browserState.selectedTabId?.let { selectedTabId ->
+                         closeTab(
+                             numberOfTabs = numberOfTabs,
+                             isPrivate = isPrivate,
+@@ -168,6 +182,9 @@ fun TabStrip(
              false
          }
  
@@ -652,7 +915,7 @@ index 22c53525..b7fb56c0 100644
      AnimatedVisibility(
          visible = !isKeyboardVisible,
          enter =
-@@ -186,7 +198,7 @@ fun TabStrip(
+@@ -186,7 +203,7 @@ fun TabStrip(
              modeToggle = rememberTabStripModeToggle(browserStore, state.isPrivateMode),
              showTabCounterButton = showTabCounterButton,
              colors = tabStripColors,
@@ -661,7 +924,7 @@ index 22c53525..b7fb56c0 100644
              onCloseTabClick =
                  createCloseTabClickHandler(
                      numberOfTabs = state.tabs.size,
-@@ -197,10 +209,35 @@ fun TabStrip(
+@@ -197,10 +214,39 @@ fun TabStrip(
              onSelectedTabClick = createSelectedTabClickHandler(tabsUseCases, onSelectedTabClick),
              onMove = createMoveTabHandler(tabsUseCases),
              onTabCounterClick = onTabCounterClick,
@@ -682,7 +945,11 @@ index 22c53525..b7fb56c0 100644
 +    onCloseTabsClick: (count: Int) -> Unit,
 +): (tabId: String, isPrivate: Boolean) -> Unit = { tabId, isPrivate ->
 +    val tab = browserStore.state.findTab(tabId)
-+    val otherTabIds = browserStore.state.getNormalOrPrivateTabs(isPrivate).map { it.id }.filter { it != tabId }
++    val otherTabIds =
++        browserStore.state
++            .getNormalOrPrivateTabs(isPrivate)
++            .map { it.id }
++            .filter { it != tabId && !PatchFeatureHooks.isTabInAnotherWindow(it) }
 +    if (tab != null && otherTabIds.isNotEmpty()) {
 +        // The tab stays selected (or becomes so) instead of the closest one.
 +        if (browserStore.state.selectedTabId != tabId) {
@@ -697,6 +964,29 @@ index 22c53525..b7fb56c0 100644
  private fun createAddTabClickHandler(onAddTabClick: () -> Unit): () -> Unit = {
      onAddTabClick()
      TabStripMetrics.newTabTapped.record()
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
+index c9233991..24c13052 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripState.kt
+@@ -9,6 +9,7 @@ import mozilla.components.browser.state.selector.getNormalOrPrivateTabs
+ import mozilla.components.browser.state.selector.selectedTab
+ import mozilla.components.browser.state.state.BrowserState
+ import mozilla.components.browser.state.state.TabSessionState
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ 
+ private const val MAX_TABS_WITH_CLOSE_BUTTON_VISIBLE = 7
+ 
+@@ -84,7 +85,9 @@ internal fun BrowserState.toTabStripState(
+             selectedTab?.content?.private == true
+         }
+ 
+-    val tabs = getNormalOrPrivateTabs(private = isPrivateMode)
++    val tabs =
++        getNormalOrPrivateTabs(private = isPrivateMode)
++            .filterNot { PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+ 
+     return TabStripState(
+         tabs =
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenu.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/TabStripTabMenu.kt
 new file mode 100644
 index 00000000..06b0b527
@@ -815,11 +1105,31 @@ index e72e6b93..c0a9ad53 100644
                  ),
              enabled = true,
              nonFatalCrashIntent = pendingIntent,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+index de4ff073..cd146d58 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+@@ -156,6 +156,7 @@ import org.mozilla.fenix.translations.TranslationsEnabledSettings
+ import org.mozilla.fenix.utils.Settings.DeleteDownloadBehavior
+ import org.mozilla.fenix.utils.getUndoDelay
+ import org.mozilla.fenix.browser.tabstrip.AdaptiveTabStrip
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ import org.mozilla.geckoview.GeckoRuntime
+ 
+ internal val ADDITIONAL_BUNDLED_SEARCH_ENGINE_IDS = listOf("reddit", "youtube")
+@@ -405,6 +406,7 @@ class Core(
+                 AdaptiveDesktopModeMiddleware(
+                     repository = AdaptiveDesktopModeRepository(context = context),
+                     isInitialWindowLarge = { AdaptiveTabStrip.isLargeWindow(context.resources.configuration, context) },
++                    isTabInAnotherWindow = PatchFeatureHooks::isTabInAnotherWindow,
+                 ),
+                 ApplicationSearchMiddleware(context),
+                 SearchWidgetMiddleware(context),
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
-index d2bdee58..fd2d5fca 100644
+index d2bdee58..bdbc5750 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/menu/MenuFragment.kt
-@@ -16,9 +16,12 @@ import android.view.View
+@@ -16,20 +16,25 @@ import android.view.View
  import android.view.ViewGroup
  import android.view.animation.OvershootInterpolator
  import androidx.activity.compose.BackHandler
@@ -832,7 +1142,12 @@ index d2bdee58..fd2d5fca 100644
  import androidx.compose.foundation.layout.padding
  import androidx.compose.foundation.layout.width
  import androidx.compose.foundation.shape.CornerSize
-@@ -30,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
  import androidx.compose.runtime.remember
  import androidx.compose.runtime.setValue
  import androidx.compose.ui.Modifier
@@ -840,7 +1155,7 @@ index d2bdee58..fd2d5fca 100644
  import androidx.compose.ui.geometry.Offset
  import androidx.compose.ui.hapticfeedback.HapticFeedback
  import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-@@ -39,6 +43,7 @@ import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationExceptio
+@@ -39,6 +44,7 @@ import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationExceptio
  import androidx.compose.ui.input.pointer.PointerId
  import androidx.compose.ui.input.pointer.PointerInputScope
  import androidx.compose.ui.input.pointer.pointerInput
@@ -848,15 +1163,16 @@ index d2bdee58..fd2d5fca 100644
  import androidx.compose.ui.platform.LocalHapticFeedback
  import androidx.compose.ui.platform.testTag
  import androidx.compose.ui.res.stringResource
-@@ -93,6 +98,7 @@ import org.mozilla.fenix.ext.nav
+@@ -93,6 +99,8 @@ import org.mozilla.fenix.ext.nav
  import org.mozilla.fenix.ext.openSetDefaultBrowserOption
  import org.mozilla.fenix.ext.requireComponents
  import org.mozilla.fenix.ipprotection.ui.IPProtectionSnackbarBinding
++import org.mozilla.fenix.patchfeatures.LocalDismissMainMenu
 +import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
  import org.mozilla.fenix.snackbar.FenixSnackbarDelegate
  import org.mozilla.fenix.theme.FirefoxTheme
  import org.mozilla.fenix.translations.TranslationsEnabledSettings
-@@ -116,6 +122,9 @@ class MenuFragment : BottomSheetDialogFragment() {
+@@ -116,6 +124,9 @@ class MenuFragment : BottomSheetDialogFragment() {
              Events.toolbarMenuVisible.record(NoExtras())
          }
  
@@ -866,7 +1182,7 @@ index d2bdee58..fd2d5fca 100644
          return MenuBottomSheetDialog(requireContext(), theme).apply {
              setOnShowListener { setupBottomSheet(this) }
          }
-@@ -235,6 +244,18 @@ class MenuFragment : BottomSheetDialogFragment() {
+@@ -235,6 +246,18 @@ class MenuFragment : BottomSheetDialogFragment() {
                          }
                      )
              ) {
@@ -885,7 +1201,7 @@ index d2bdee58..fd2d5fca 100644
                  MenuDialogBottomSheet(
                      modifier =
                          Modifier.padding(vertical = FirefoxTheme.layout.space.static200)
-@@ -251,19 +272,21 @@ class MenuFragment : BottomSheetDialogFragment() {
+@@ -251,19 +274,23 @@ class MenuFragment : BottomSheetDialogFragment() {
                                      }
                                  ),
                              useDarkBackground = isHeaderDark,
@@ -906,7 +1222,9 @@ index d2bdee58..fd2d5fca 100644
 -                    )
 +                    Column(modifier = if (isBottomSheet) Modifier else Modifier.clip(cornerShape)) {
 +                        // The optional features of the patch can add items above the ones of Firefox.
-+                        PatchMainMenuItems(accessPoint = args.accessPoint, isHeaderDark = isHeaderDark)
++                        CompositionLocalProvider(LocalDismissMainMenu provides ::dismiss) {
++                            PatchMainMenuItems(accessPoint = args.accessPoint, isHeaderDark = isHeaderDark)
++                        }
 +
 +                        Menu(
 +                            store = menuStore,
@@ -917,7 +1235,7 @@ index d2bdee58..fd2d5fca 100644
                  }
  
                  CustomizeMenuPopupContainer(
-@@ -444,6 +467,56 @@ class MenuFragment : BottomSheetDialogFragment() {
+@@ -444,6 +471,56 @@ class MenuFragment : BottomSheetDialogFragment() {
      }
  }
  
@@ -1004,6 +1322,119 @@ index 6de58c03..d8de9595 100644
                                          BrowserToolbar(
                                              store = toolbarStore,
                                              cfr = toolbarCFR,
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
+index f3df32ab..59e60af2 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/toolbar/BrowserToolbarMiddleware.kt
+@@ -161,6 +161,8 @@ import org.mozilla.fenix.ext.canGoBackInHistoryOrToStories
+ import org.mozilla.fenix.ext.nav
+ import org.mozilla.fenix.ext.navigateSafe
+ import org.mozilla.fenix.nimbus.FxNimbus
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
++import org.mozilla.fenix.patchfeatures.PatchToolbarEvent
+ import org.mozilla.fenix.settings.ShortcutType
+ import org.mozilla.fenix.summarization.SummarizationNavigator
+ import org.mozilla.fenix.summarization.onboarding.SummarizationFeatureDiscoveryConfiguration
+@@ -351,6 +353,7 @@ class BrowserToolbarMiddleware(
+                 observeIPProtectionUpdates(store)
+                 observeTabReloadCoverUpdates(store)
+                 observeListenToPageUpdates(store)
++                observePatchToolbarUpdates(store)
+             }
+ 
+             is StartPageActions.SiteInfoClicked -> {
+@@ -401,7 +404,10 @@ class BrowserToolbarMiddleware(
+             }
+             is CloseCurrentTab -> {
+                 browserStore.state.selectedTab?.let { selectedTab ->
+-                    val isLastTab = browserStore.state.getNormalOrPrivateTabs(selectedTab.content.private).size == 1
++                    val isLastTab =
++                        browserStore.state
++                            .getNormalOrPrivateTabs(selectedTab.content.private)
++                            .count { !PatchFeatureHooks.isTabInAnotherWindow(it.id) } <= 1
+ 
+                     if (!isLastTab) {
+                         useCases.tabsUseCases.removeTab(selectedTab.id, selectParentIfExists = true)
+@@ -729,6 +735,11 @@ class BrowserToolbarMiddleware(
+                 next(action)
+             }
+ 
++            is PatchToolbarEvent -> {
++                PatchFeatureHooks.toolbarEventHandled(uiContext, action)
++                next(action)
++            }
++
+             else -> next(action)
+         }
+     }
+@@ -880,17 +891,23 @@ class BrowserToolbarMiddleware(
+                 },
+             )
+ 
+-        return configs.mapNotNull { config ->
+-            config
+-                .takeIf { it.isVisible() }
+-                ?.let {
+-                    buildAction(
+-                        toolbarAction = it.action,
+-                        source = Source.AddressBar.BrowserEnd,
+-                        isShortcut = it.isShortcut,
+-                    )
+-                }
+-        }
++        val baseActions =
++            configs.mapNotNull { config ->
++                config
++                    .takeIf { it.isVisible() }
++                    ?.let {
++                        buildAction(
++                            toolbarAction = it.action,
++                            source = Source.AddressBar.BrowserEnd,
++                            isShortcut = it.isShortcut,
++                        )
++                    }
++            }
++        val patchActions = PatchFeatureHooks.toolbarEndActions(uiContext, isWideWindow)
++        if (patchActions.isEmpty()) return baseActions
++        val insertIndex =
++            if (primarySlotAction != null && configs.first().isVisible() && baseActions.isNotEmpty()) 1 else 0
++        return baseActions.toMutableList().apply { addAll(insertIndex, patchActions) }
+     }
+ 
+     /**
+@@ -1005,6 +1022,20 @@ class BrowserToolbarMiddleware(
+         }
+     }
+ 
++    private fun observePatchToolbarUpdates(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
++        scope.launch {
++            PatchFeatureHooks.toolbarActionsChanged.collect {
++                updateEndBrowserActions(store)
++            }
++        }
++        scope.launch {
++            PatchFeatureHooks.windowTabsChanged.collect {
++                updateEndBrowserActions(store)
++                updateNavigationActions(store)
++            }
++        }
++    }
++
+     private fun observeTabsCountUpdates(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
+         browserStore.observeWhileActive {
+             distinctUntilChangedBy { it.tabs.size }
+@@ -1431,7 +1462,10 @@ class BrowserToolbarMiddleware(
+ 
+             ToolbarAction.TabCounter -> {
+                 val isInPrivateMode = browsingModeManager.mode.isPrivate
+-                val tabsCount = browserStore.state.getNormalOrPrivateTabs(isInPrivateMode).size
++                val tabsCount =
++                    browserStore.state
++                        .getNormalOrPrivateTabs(isInPrivateMode)
++                        .count { !PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+ 
+                 val tabCounterDescription =
+                     if (isInPrivateMode) {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt
 index 5264ea70..a0286dc4 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/ext/BaseBrowserFragment.kt
@@ -1069,6 +1500,127 @@ index 9ea2f90b..cf33e371 100644
                  onTabCounterClick = { openTabsTray() },
              )
          }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/sessioncontrol/SessionControlController.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/sessioncontrol/SessionControlController.kt
+index 9c3e2bdf..e72c5e8d 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/sessioncontrol/SessionControlController.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/sessioncontrol/SessionControlController.kt
+@@ -41,6 +41,7 @@ import org.mozilla.fenix.home.HomeFragment
+ import org.mozilla.fenix.home.HomeFragmentDirections
+ import org.mozilla.fenix.messaging.MessageController
+ import org.mozilla.fenix.onboarding.WallpaperOnboardingDialogFragment.Companion.THUMBNAILS_SELECTION_COUNT
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ import org.mozilla.fenix.utils.Settings
+ import org.mozilla.fenix.wallpapers.Wallpaper
+ import org.mozilla.fenix.wallpapers.WallpaperState
+@@ -285,6 +286,7 @@ class DefaultSessionControlController(
+         val tabIds =
+             store.state
+                 .getNormalOrPrivateTabs(private = appStore.state.mode.isPrivate)
++                .filterNot { PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+                 .map { session -> session.id }
+                 .toList()
+                 .toTypedArray()
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
+index fed86520..8f23d602 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/BrowserToolbarMiddleware.kt
+@@ -100,6 +100,8 @@ import org.mozilla.fenix.home.toolbar.TabCounterInteractions.AddNewTab
+ import org.mozilla.fenix.home.toolbar.TabCounterInteractions.TabCounterClicked
+ import org.mozilla.fenix.home.toolbar.TabCounterInteractions.TabCounterLongClicked
+ import org.mozilla.fenix.nimbus.FxNimbus
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
++import org.mozilla.fenix.patchfeatures.PatchToolbarEvent
+ import org.mozilla.fenix.search.BrowserToolbarSearchMiddleware
+ import org.mozilla.fenix.search.ext.searchEngineShortcuts
+ import org.mozilla.fenix.settings.ShortcutType
+@@ -212,6 +214,17 @@ class BrowserToolbarMiddleware(
+                 observePageNavigationStatus(store)
+ 
+                 observeTranslationsFeatureAvailabilityUpdates(store)
++                scope.launch {
++                    PatchFeatureHooks.toolbarActionsChanged.collect {
++                        updateEndBrowserActions(store)
++                    }
++                }
++                scope.launch {
++                    PatchFeatureHooks.windowTabsChanged.collect {
++                        updateEndBrowserActions(store)
++                        updateNavigationActions(store)
++                    }
++                }
+             }
+ 
+             is EnterEditMode -> {
+@@ -324,6 +337,11 @@ class BrowserToolbarMiddleware(
+                     }
+             }
+ 
++            is PatchToolbarEvent -> {
++                PatchFeatureHooks.toolbarEventHandled(uiContext, action)
++                next(action)
++            }
++
+             else -> next(action)
+         }
+     }
+@@ -467,24 +485,30 @@ class BrowserToolbarMiddleware(
+         val isWideWindow = isWideScreen()
+         val isTallWindow = isTallScreen()
+         val shouldUseExpandedToolbar = settings.shouldUseExpandedToolbar
++        val patchActions = PatchFeatureHooks.toolbarEndActions(uiContext, isWideWindow)
+ 
+-        return listOf(
++        return listOfNotNull(
+                 HomeToolbarActionConfig(HomeToolbarAction.PrivateMode) {
+                     settings.isHomepageMiddleSearchEnabled
+-                },
+-                HomeToolbarActionConfig(HomeToolbarAction.TabCounter) {
+-                    !shouldUseExpandedToolbar || !isTallWindow || isWideWindow
+-                },
+-                HomeToolbarActionConfig(HomeToolbarAction.Menu) {
+-                    !shouldUseExpandedToolbar || !isTallWindow || isWideWindow
+-                },
+-            )
+-            .filter { config ->
+-                config.isVisible()
+-            }
+-            .map { config ->
+-                buildHomeAction(config.action, Source.AddressBar.BrowserEnd)
+-            }
++                }
++                    .takeIf { it.isVisible() }
++                    ?.let { buildHomeAction(it.action, Source.AddressBar.BrowserEnd) },
++            ) +
++            patchActions +
++            listOf(
++                    HomeToolbarActionConfig(HomeToolbarAction.TabCounter) {
++                        !shouldUseExpandedToolbar || !isTallWindow || isWideWindow
++                    },
++                    HomeToolbarActionConfig(HomeToolbarAction.Menu) {
++                        !shouldUseExpandedToolbar || !isTallWindow || isWideWindow
++                    },
++                )
++                .filter { config ->
++                    config.isVisible()
++                }
++                .map { config ->
++                    buildHomeAction(config.action, Source.AddressBar.BrowserEnd)
++                }
+     }
+ 
+     private suspend fun updateNavigationActions(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
+@@ -719,7 +743,10 @@ class BrowserToolbarMiddleware(
+         when (action) {
+             HomeToolbarAction.TabCounter -> {
+                 val isInPrivateMode = browsingModeManager.mode.isPrivate
+-                val tabsCount = browserStore.state.getNormalOrPrivateTabs(isInPrivateMode).size
++                val tabsCount =
++                    browserStore.state
++                        .getNormalOrPrivateTabs(isInPrivateMode)
++                        .count { !PatchFeatureHooks.isTabInAnotherWindow(it.id) }
+ 
+                 val tabCounterDescription =
+                     if (isInPrivateMode) {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
 index 5378a451..4021dcb2 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/home/toolbar/HomeToolbarComposable.kt
@@ -1102,10 +1654,10 @@ index 5378a451..4021dcb2 100644
          }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
 new file mode 100644
-index 00000000..0ee4ddff
+index 00000000..d4f48b16
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
-@@ -0,0 +1,532 @@
+@@ -0,0 +1,726 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1115,11 +1667,16 @@ index 00000000..0ee4ddff
 +import android.app.Dialog
 +import android.content.Context
 +import android.content.ContextWrapper
++import android.content.Intent
++import android.content.res.Configuration
++import android.os.Bundle
 +import android.view.KeyEvent
 +import android.view.KeyboardShortcutGroup
 +import android.view.KeyboardShortcutInfo
++import androidx.appcompat.app.AppCompatActivity
 +import androidx.compose.foundation.lazy.LazyListState
 +import androidx.compose.runtime.Composable
++import androidx.compose.runtime.staticCompositionLocalOf
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.unit.Dp
 +import androidx.fragment.app.DialogFragment
@@ -1127,7 +1684,11 @@ index 00000000..0ee4ddff
 +import kotlinx.coroutines.flow.MutableSharedFlow
 +import kotlinx.coroutines.flow.SharedFlow
 +import kotlinx.coroutines.flow.asSharedFlow
++import mozilla.components.browser.state.state.WebExtensionState
 +import mozilla.components.compose.base.menu.MenuItem
++import mozilla.components.compose.browser.toolbar.concept.Action
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarEvent
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarEvent.Source
 +import mozilla.components.concept.engine.EngineSession
 +import mozilla.components.concept.engine.request.ErrorType
 +import mozilla.components.lib.crash.service.CrashReporterService
@@ -1497,12 +2058,70 @@ index 00000000..0ee4ddff
 +        uri: String?,
 +    ) = Unit
 +
++    /** Invoked when [activity] (not a custom tab) is destroyed. */
++    fun onActivityDestroyed(activity: HomeActivity) = Unit
++
++    /** Invoked when the window focus of [activity] changes. */
++    fun onActivityFocusChanged(
++        activity: HomeActivity,
++        hasFocus: Boolean,
++    ) = Unit
++
++    /** Whether launching [activity] should redirect to an independent secondary browser window instead. */
++    fun shouldRedirectToSecondaryWindow(
++        activity: HomeActivity,
++        savedInstanceState: Bundle?,
++    ): Boolean = false
++
++    /** Launches the secondary window or forwards the launch when [shouldRedirectToSecondaryWindow] returned `true`. */
++    fun launchRedirectedSecondaryWindow(activity: HomeActivity): Boolean = false
++
++    /** Attaches the UI and controller for a [SecondaryBrowserActivity], or returns `null` if unavailable. */
++    fun createSecondaryWindow(
++        activity: SecondaryBrowserActivity,
++        savedInstanceState: Bundle?,
++    ): SecondaryWindowHost? = null
++
++    /** Returns `true`/`false` if the feature tracks primary window focus, or `null` to leave it undecided. */
++    fun isPrimaryWindowFocused(activity: HomeActivity): Boolean? = null
++
++    /** Whether [tabId] is currently owned and shown by another browser window (so the primary window hides it). */
++    fun isTabInAnotherWindow(tabId: String): Boolean = false
++
++    /** Returns the selected tab id owned by [context]'s window when it differs from the store's primary selection. */
++    fun activeTabId(context: Context): String? = null
++
++    /** Toolbar end actions contributed by the feature for [context] (inserted before the tab counter and menu). */
++    fun toolbarEndActions(
++        context: Context,
++        isWideWindow: Boolean,
++    ): List<Action> = emptyList()
++
++    /** Handles a toolbar interaction [event] created by an optional feature. */
++    fun onToolbarEvent(
++        context: Context,
++        event: PatchToolbarEvent,
++    ): Boolean = false
++
++    /** Shows [webExtensionState]'s popup (e.g. as a floating dialog) and returns whether the feature consumed it. */
++    fun onExtensionPopupOpened(
++        activity: AppCompatActivity,
++        webExtensionState: WebExtensionState,
++    ): Boolean = false
++
 +    companion object {
 +        private val addressBarRowsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
++        private val toolbarActionsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
++        private val windowTabsChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 +
 +        /** Emits when the rows next to the address bar change height (see [PatchFeatureHooks.addressBarRowHeight]). */
 +        val addressBarRowsChanged: SharedFlow<Unit> = addressBarRowsChanges.asSharedFlow()
 +
++        /** Emits when toolbar end actions added by optional features need to be refreshed. */
++        val toolbarActionsChanged: SharedFlow<Unit> = toolbarActionsChanges.asSharedFlow()
++
++        /** Emits when tabs are claimed by or released from another window. */
++        val windowTabsChanged: SharedFlow<Unit> = windowTabsChanges.asSharedFlow()
 +
 +        /** The entry points of the optional features included in this build. */
 +        val all: List<PatchFeatureHooks>
@@ -1605,6 +2224,16 @@ index 00000000..0ee4ddff
 +            addressBarRowsChanges.tryEmit(Unit)
 +        }
 +
++        /** Requests a rebuild of the toolbar actions contributed by optional features. */
++        fun onToolbarActionsChanged() {
++            toolbarActionsChanges.tryEmit(Unit)
++        }
++
++        /** Notifies primary-window observers that the set of tabs owned by other windows changed. */
++        fun onWindowTabsChanged() {
++            windowTabsChanges.tryEmit(Unit)
++        }
++
 +        /** Tells the optional features that a page starts loading, see [PatchFeatureHooks.onLoadRequest]. */
 +        @Suppress("LongParameterList")
 +        fun loadRequested(
@@ -1628,7 +2257,116 @@ index 00000000..0ee4ddff
 +        ) {
 +            all.forEach { it.onLoadError(engineSession, errorType, uri) }
 +        }
++
++        /** Notifies optional features that [activity] was destroyed. */
++        fun activityDestroyed(activity: HomeActivity) {
++            all.forEach { it.onActivityDestroyed(activity) }
++        }
++
++        /** Notifies optional features that [activity]'s window focus changed. */
++        fun activityFocusChanged(
++            activity: HomeActivity,
++            hasFocus: Boolean,
++        ) {
++            all.forEach { it.onActivityFocusChanged(activity, hasFocus) }
++        }
++
++        /** Whether launching [activity] should open or forward to a secondary window instead of starting a second HomeActivity. */
++        fun shouldRedirectToSecondaryWindow(
++            activity: HomeActivity,
++            savedInstanceState: Bundle?,
++        ): Boolean = all.any { it.shouldRedirectToSecondaryWindow(activity, savedInstanceState) }
++
++        /** Performs the secondary window redirect for [activity]. */
++        fun launchRedirectedSecondaryWindow(activity: HomeActivity): Boolean =
++            all.any { it.launchRedirectedSecondaryWindow(activity) }
++
++        /** Creates the controller hosting [activity], or returns `null` if no optional feature handles it. */
++        fun createSecondaryWindow(
++            activity: SecondaryBrowserActivity,
++            savedInstanceState: Bundle?,
++        ): SecondaryWindowHost? = all.firstNotNullOfOrNull { it.createSecondaryWindow(activity, savedInstanceState) }
++
++        /** Whether the primary [HomeActivity] is currently the focused browser window (defaults to `true`). */
++        fun isPrimaryWindowFocused(activity: HomeActivity): Boolean =
++            all.firstNotNullOfOrNull { it.isPrimaryWindowFocused(activity) } ?: true
++
++        /** Whether [tabId] belongs to another window and should be hidden/skipped by the primary window. */
++        fun isTabInAnotherWindow(tabId: String): Boolean = all.any { it.isTabInAnotherWindow(tabId) }
++
++        /** Returns the selected tab id owned by [context]'s window, if managed by an optional feature. */
++        fun activeTabIdFor(context: Context): String? = all.firstNotNullOfOrNull { it.activeTabId(context) }
++
++        /** Collects end toolbar actions added by optional features for [context] and [isWideWindow]. */
++        fun toolbarEndActions(
++            context: Context,
++            isWideWindow: Boolean,
++        ): List<Action> = all.flatMap { it.toolbarEndActions(context, isWideWindow) }
++
++        /** Dispatches [event] to the optional feature that created it. */
++        fun toolbarEventHandled(
++            context: Context,
++            event: PatchToolbarEvent,
++        ): Boolean = all.any { it.onToolbarEvent(context, event) }
++
++        /** Delegates an extension popup session on [activity] to optional features. */
++        fun extensionPopupOpened(
++            activity: AppCompatActivity,
++            webExtensionState: WebExtensionState,
++        ): Boolean = all.any { it.onExtensionPopupOpened(activity, webExtensionState) }
 +    }
++}
++
++/** Dismisses the currently open main menu when invoked from [PatchFeatureHooks.MainMenuItems]. */
++val LocalDismissMainMenu = staticCompositionLocalOf<() -> Unit> { {} }
++
++/**
++ * Toolbar event emitted by an action added via [PatchFeatureHooks.toolbarEndActions].
++ *
++ * @property id Encoded action identifier understood by the originating optional feature.
++ * @property source Interaction source within the toolbar.
++ */
++data class PatchToolbarEvent(
++    val id: String,
++    override val source: Source = Source.AddressBar.BrowserEnd,
++) : BrowserToolbarEvent
++
++/** Lifecycle host attached to a [SecondaryBrowserActivity]. */
++interface SecondaryWindowHost {
++    /** Forwards a new intent delivered to the secondary window. */
++    fun onNewIntent(intent: Intent) = Unit
++
++    /** Forwards configuration changes (including split-screen / DeX resize) for this window. */
++    fun onConfigurationChanged(newConfig: Configuration) = Unit
++
++    /** Forwards multi-window mode changes for this window. */
++    fun onMultiWindowModeChanged(
++        isInMultiWindowMode: Boolean,
++        newConfig: Configuration,
++    ) = Unit
++
++    /** Notifies the host that this secondary window gained or lost focus. */
++    fun onWindowFocusChanged(hasFocus: Boolean) = Unit
++
++    /** Handles physical keyboard events before views inside the secondary window. */
++    fun dispatchKeyEvent(event: KeyEvent): Boolean = false
++
++    /** Forwards activity results needed by PromptFeature / file pickers. */
++    fun onActivityResult(
++        requestCode: Int,
++        resultCode: Int,
++        data: Intent?,
++    ): Boolean = false
++
++    /** Forwards permission results needed by PromptFeature / Downloads. */
++    fun onRequestPermissionsResult(
++        requestCode: Int,
++        permissions: Array<out String>,
++        grantResults: IntArray,
++    ) = Unit
++
++    /** Tears down listeners, views, and owned tabs when appropriate. */
++    fun onDestroy() = Unit
 +}
 +
 +/** Returns the main activity of Firefox from one of its contexts, or `null` if it's another activity. */
@@ -1636,6 +2374,14 @@ index 00000000..0ee4ddff
 +    when (this) {
 +        is HomeActivity -> this
 +        is ContextWrapper -> baseContext.findHomeActivity()
++        else -> null
++    }
++
++/** Returns the hosting [AppCompatActivity] from [this] context, working in both main and secondary windows. */
++internal tailrec fun Context.findAppCompatActivity(): AppCompatActivity? =
++    when (this) {
++        is AppCompatActivity -> this
++        is ContextWrapper -> baseContext.findAppCompatActivity()
 +        else -> null
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt
@@ -1686,6 +2432,105 @@ index 00000000..2c1fdae5
 +        .setMessage(message)
 +        .setPositiveButton(android.R.string.ok, null)
 +        .show()
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserActivity.kt
+new file mode 100644
+index 00000000..f53fc7a9
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserActivity.kt
+@@ -0,0 +1,93 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.content.Intent
++import android.content.res.Configuration
++import android.os.Build
++import android.os.Bundle
++import android.view.KeyEvent
++import androidx.annotation.RequiresApi
++import mozilla.components.support.locale.LocaleAwareAppCompatActivity
++import org.mozilla.fenix.R
++
++/**
++ * Independent browser window activity declared in the manifest for multi-instance / split-screen / Samsung DeX usage.
++ *
++ * Delegates its lifecycle and content to whichever optional feature implements [PatchFeatureHooks.createSecondaryWindow].
++ * If no optional feature claims it, the activity finishes immediately.
++ */
++class SecondaryBrowserActivity : LocaleAwareAppCompatActivity() {
++    private var host: SecondaryWindowHost? = null
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        setTheme(R.style.NormalTheme)
++        super.onCreate(savedInstanceState)
++
++        val windowHost = PatchFeatureHooks.createSecondaryWindow(this, savedInstanceState)
++        if (windowHost == null) {
++            finish()
++            return
++        }
++        host = windowHost
++    }
++
++    override fun onNewIntent(intent: Intent) {
++        super.onNewIntent(intent)
++        setIntent(intent)
++        host?.onNewIntent(intent)
++    }
++
++    override fun onConfigurationChanged(newConfig: Configuration) {
++        super.onConfigurationChanged(newConfig)
++        host?.onConfigurationChanged(newConfig)
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    override fun onMultiWindowModeChanged(
++        isInMultiWindowMode: Boolean,
++        newConfig: Configuration,
++    ) {
++        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
++        host?.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
++    }
++
++    override fun onWindowFocusChanged(hasFocus: Boolean) {
++        super.onWindowFocusChanged(hasFocus)
++        host?.onWindowFocusChanged(hasFocus)
++    }
++
++    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
++        if (host?.dispatchKeyEvent(event) == true) return true
++        return super.dispatchKeyEvent(event)
++    }
++
++    @Deprecated("Deprecated in Java")
++    @Suppress("DEPRECATION")
++    override fun onActivityResult(
++        requestCode: Int,
++        resultCode: Int,
++        data: Intent?,
++    ) {
++        if (host?.onActivityResult(requestCode, resultCode, data) == true) return
++        super.onActivityResult(requestCode, resultCode, data)
++    }
++
++    @Suppress("OVERRIDE_DEPRECATION")
++    override fun onRequestPermissionsResult(
++        requestCode: Int,
++        permissions: Array<out String>,
++        grantResults: IntArray,
++    ) {
++        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
++        host?.onRequestPermissionsResult(requestCode, permissions, grantResults)
++    }
++
++    override fun onDestroy() {
++        host?.onDestroy()
++        host = null
++        super.onDestroy()
++    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/selfupdate/SelfUpdater.kt
 index 9b651ec3..b3fb9033 100644
@@ -1893,6 +2738,85 @@ index ecb5890d..a2499159 100644
  }
  
  enum class AboutItemType {
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/tabstray/data/TabsSnapshotMapper.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/tabstray/data/TabsSnapshotMapper.kt
+index 4fe10397..ea637851 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/tabstray/data/TabsSnapshotMapper.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/tabstray/data/TabsSnapshotMapper.kt
+@@ -7,6 +7,7 @@ package org.mozilla.fenix.tabstray.data
+ import mozilla.components.feature.tabdata.coordinator.data.Tab
+ import mozilla.components.feature.tabdata.coordinator.data.TabGroup
+ import mozilla.components.feature.tabdata.coordinator.data.TabsSnapshot
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ 
+ /** A tab group while the display models are being constructed. */
+ private class MutableTabGroup(val metaData: TabGroup) {
+@@ -32,37 +33,42 @@ fun TabsSnapshot.toTabStorageUpdate(): TabStorageUpdate {
+     var normalTabCount = 0
+     var selectedNormalItemIndex = 0
+ 
+-    normalTabs.forEach { tab ->
+-        val displayTab = tab.toDisplayTab(selectedTabId = selectedTab?.id)
+-        val assignedGroup = tabGroups[tab.tabGroupId]
+-
+-        when {
+-            assignedGroup != null -> {
+-                if (!assignedGroup.metaData.closed) {
+-                    normalTabCount++
++    normalTabs
++        .filterNot { PatchFeatureHooks.isTabInAnotherWindow(it.id) }
++        .forEach { tab ->
++            val displayTab = tab.toDisplayTab(selectedTabId = selectedTab?.id)
++            val assignedGroup = tabGroups[tab.tabGroupId]
++
++            when {
++                assignedGroup != null -> {
++                    if (!assignedGroup.metaData.closed) {
++                        normalTabCount++
++                    }
++                    addToTabGroup(
++                        tab = displayTab,
++                        assignedGroup = assignedGroup,
++                        normalItems = normalItems,
++                        groupsIncludedInNormalItems = groupsIncludedInNormalItems,
++                        updateSelectedItemIndex = { selectedNormalItemIndex = it },
++                    )
+                 }
+-                addToTabGroup(
+-                    tab = displayTab,
+-                    assignedGroup = assignedGroup,
+-                    normalItems = normalItems,
+-                    groupsIncludedInNormalItems = groupsIncludedInNormalItems,
+-                    updateSelectedItemIndex = { selectedNormalItemIndex = it },
+-                )
+-            }
+ 
+-            inactiveTabsEnabled && displayTab.inactive -> inactiveTabs.add(displayTab)
++                inactiveTabsEnabled && displayTab.inactive -> inactiveTabs.add(displayTab)
+ 
+-            else -> {
+-                normalTabCount++
+-                normalItems.add(displayTab)
+-                if (displayTab.isFocused) {
+-                    selectedNormalItemIndex = normalItems.lastIndex
++                else -> {
++                    normalTabCount++
++                    normalItems.add(displayTab)
++                    if (displayTab.isFocused) {
++                        selectedNormalItemIndex = normalItems.lastIndex
++                    }
+                 }
+             }
+         }
+-    }
+ 
+-    val displayPrivateTabs = privateTabs.map { it.toDisplayTab(selectedTabId = selectedTab?.id) }
++    val displayPrivateTabs =
++        privateTabs
++            .filterNot { PatchFeatureHooks.isTabInAnotherWindow(it.id) }
++            .map { it.toDisplayTab(selectedTabId = selectedTab?.id) }
+     val (displayTabGroups, displayNormalItems) = generateDisplayModels(normalItems = normalItems, tabGroups = tabGroups)
+ 
+     return TabStorageUpdate(
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/patch_features_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/patch_features_strings.xml
 new file mode 100644
 index 00000000..f180679a

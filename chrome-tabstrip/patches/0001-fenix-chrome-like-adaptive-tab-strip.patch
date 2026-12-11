@@ -1,8 +1,16 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index 7da500bd..0e63b5ba 100644
+index 7da500bd..d79cd357 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-@@ -116,6 +116,7 @@ import org.mozilla.fenix.browser.BrowserFragmentDirections
+@@ -29,6 +29,7 @@ import android.view.WindowManager.LayoutParams.FLAG_SECURE
+ import androidx.activity.BackEventCompat
+ import androidx.annotation.CallSuper
+ import androidx.annotation.IdRes
++import androidx.annotation.RequiresApi
+ import androidx.annotation.VisibleForTesting
+ import androidx.appcompat.app.ActionBar
+ import androidx.appcompat.widget.Toolbar
+@@ -116,6 +117,7 @@ import org.mozilla.fenix.browser.BrowserFragmentDirections
  import org.mozilla.fenix.browser.browsingmode.BrowsingMode
  import org.mozilla.fenix.browser.browsingmode.BrowsingModeManager
  import org.mozilla.fenix.browser.browsingmode.DefaultBrowsingModeManager
@@ -10,7 +18,7 @@ index 7da500bd..0e63b5ba 100644
  import org.mozilla.fenix.components.DefaultHomepageAsANewTabPreferenceRepository
  import org.mozilla.fenix.components.DefaultShortcutManagerCompatWrapper
  import org.mozilla.fenix.components.accounts.FenixFxAEntryPoint
-@@ -193,6 +194,7 @@ import org.mozilla.fenix.perf.StartupPathProvider
+@@ -193,6 +195,7 @@ import org.mozilla.fenix.perf.StartupPathProvider
  import org.mozilla.fenix.perf.StartupTimeline
  import org.mozilla.fenix.perf.StartupTypeTelemetry
  import org.mozilla.fenix.privacyreport.PrivacyReportNotificationScheduler
@@ -18,17 +26,19 @@ index 7da500bd..0e63b5ba 100644
  import org.mozilla.fenix.session.PrivateNotificationService
  import org.mozilla.fenix.settings.SupportUtils
  import org.mozilla.fenix.shortcut.NewTabShortcutIntentProcessor.Companion.ACTION_OPEN_PRIVATE_TAB
-@@ -507,6 +509,9 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -507,6 +510,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
              browsingModeManager = createBrowsingModeManager(intent)
              setupTheme()
  
 +            // Decide if the window is large enough for the tab strip before any fragment is restored.
-+            AdaptiveTabStrip.onWindowChanged(this)
++            if (this !is ExternalAppBrowserActivity) {
++                AdaptiveTabStrip.onWindowChanged(this)
++            }
 +
              super.onCreate(savedInstanceState)
          }
  
-@@ -515,6 +520,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -515,6 +523,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          // the `setContent` starts attaching fragments.
          EdgeToEdgeFragmentLifecycleCallbacks.register(supportFragmentManager, window)
  
@@ -40,19 +50,31 @@ index 7da500bd..0e63b5ba 100644
          // Checks if Activity is currently in PiP mode if launched from external intents, then exits it
          checkAndExitPiP()
  
-@@ -1051,6 +1061,11 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -858,6 +871,9 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+     @CallSuper
+     override fun onResume() {
+         super.onResume()
++        if (this !is ExternalAppBrowserActivity) {
++            AdaptiveTabStrip.onWindowChanged(this)
++        }
+ 
+         // Diagnostic breadcrumb for "Display already aquired" crash:
+         // https://github.com/mozilla-mobile/android-components/issues/7960
+@@ -1051,6 +1067,13 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      final override fun onConfigurationChanged(newConfig: Configuration) {
-+        // Update the tab strip visibility (e.g. a foldable was folded / unfolded) before the fragments are notified,
-+        // so they lay themselves out with the new toolbar height.
++        // Update the tab strip visibility (e.g. a foldable was folded / unfolded or window resized)
++        // before the fragments are notified, so they lay themselves out with the new toolbar height.
 +        val wasTabStripShown = components.settings.isTabStripEnabled
-+        AdaptiveTabStrip.onWindowChanged(this, newConfig)
++        if (this !is ExternalAppBrowserActivity) {
++            AdaptiveTabStrip.onWindowChanged(this, newConfig)
++        }
 +
          super.onConfigurationChanged(newConfig)
  
          // Diagnostic breadcrumb for "Display already aquired" crash:
-@@ -1060,6 +1075,18 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1060,6 +1083,37 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          components.appStore.dispatch(
              AppAction.OrientationChange(orientation = OrientationMode.fromInteger(newConfig.orientation))
          )
@@ -68,15 +90,34 @@ index 7da500bd..0e63b5ba 100644
 +        ) {
 +            recreate()
 +        }
++    }
++
++    @RequiresApi(Build.VERSION_CODES.O)
++    final override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
++        val wasTabStripShown = components.settings.isTabStripEnabled
++        if (this !is ExternalAppBrowserActivity) {
++            AdaptiveTabStrip.onWindowChanged(this, newConfig)
++        }
++
++        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
++
++        val settings = components.settings
++        if (
++            this !is ExternalAppBrowserActivity &&
++                settings.isTabStripEnabled != wasTabStripShown &&
++                (settings.shouldUseBottomToolbar || settings.shouldUseBottomTabStrip)
++        ) {
++            recreate()
++        }
      }
  
      final override fun recreate() {
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
 new file mode 100644
-index 00000000..e1b4dcae
+index 00000000..7d27508a
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,238 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -131,6 +172,7 @@ index 00000000..e1b4dcae
 +    private val repository: AdaptiveDesktopModeRepository,
 +    private val isInitialWindowLarge: () -> Boolean,
 +    private val isLargeWindow: Flow<Boolean?> = AdaptiveTabStrip.isLargeWindow,
++    private val isTabInAnotherWindow: (String) -> Boolean = { false },
 +    private val ioScope: CoroutineScope = CoroutineScope(Dispatchers.IO),
 +    private val mainScope: CoroutineScope = MainScope(),
 +) : Middleware<BrowserState, BrowserAction> {
@@ -273,7 +315,11 @@ index 00000000..e1b4dcae
 +        val state = store.state
 +        val desktopMode = state.desktopMode
 +        (state.tabs + state.customTabs)
-+            .filter { it.content.desktopMode != desktopMode && it.id !in tabsWithOwnDesktopMode }
++            .filter {
++                it.content.desktopMode != desktopMode &&
++                    it.id !in tabsWithOwnDesktopMode &&
++                    !isTabInAnotherWindow(it.id)
++            }
 +            .forEach { tab ->
 +                store.dispatch(ContentAction.UpdateTabDesktopMode(tab.id, desktopMode))
 +
@@ -294,6 +340,10 @@ index 00000000..e1b4dcae
 +    }
 +
 +    private fun reloadIfNeeded(store: Store<BrowserState, BrowserAction>, tabId: String) {
++        if (isTabInAnotherWindow(tabId)) {
++            tabsToReload.remove(tabId)
++            return
++        }
 +        if (tabsToReload.remove(tabId) == null) {
 +            return
 +        }
@@ -403,10 +453,10 @@ index 00000000..6b48260d
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
 new file mode 100644
-index 00000000..e4b7639c
+index 00000000..3f31dd1b
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,148 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -424,26 +474,26 @@ index 00000000..e4b7639c
 +import kotlinx.coroutines.flow.asStateFlow
 +import org.mozilla.fenix.ext.TALL_SCREEN_HEIGHT_DP
 +import org.mozilla.fenix.ext.WIDE_SCREEN_WIDTH_DP
-+import org.mozilla.fenix.utils.isLargeScreenSize
 +
 +/**
-+ * Decides, like Chrome for Android does, whether the current window is large enough to show the tab strip.
++ * Decides, based on the actual size of the current app window, whether it is large enough for the desktop layout
++ * (Chrome-like tab strip and desktop sites by default).
 + *
-+ * The tab strip is shown when:
-+ * - the screen the app is currently displayed on is a "tablet" screen, i.e. its smallest width is at least 600dp, the
-+ *   same threshold as Chrome's `DeviceFormFactor.MINIMUM_TABLET_WIDTH_DP` (tablets, the inner screen of an unfolded
-+ *   foldable like the Galaxy Z Fold, but not its cover screen), and
-+ * - the app window is at least [MIN_WINDOW_WIDTH_DP] wide (so it hides in narrow split-screen or pop-up windows).
++ * A window is considered large when it is both wider than [MIN_DESKTOP_WIDTH_DP] (`600dp`) and taller than
++ * [MIN_DESKTOP_HEIGHT_DP] (`480dp`), matching Fenix's own toolbar breakpoints. Unlike a physical tablet check, this
++ * reacts immediately to fold/unfold, split-screen, and freeform/DeX window resizing on any device.
 + *
-+ * Foldables switch screen when they are folded / unfolded and `HomeActivity` handles those configuration changes
-+ * itself (no activity recreation), so `HomeActivity` calls [onWindowChanged] from `onCreate` and
-+ * `onConfigurationChanged`. The value is backed by Compose snapshot state, so every composable reading it (directly or
-+ * through `Settings.isTabStripEnabled`) recomposes and shows / hides the tab strip immediately. Non Compose code can
-+ * observe [windowLayout].
++ * `HomeActivity` calls [onWindowChanged] from `onCreate`, `onResume`, `onConfigurationChanged`, and
++ * `onMultiWindowModeChanged`. The value is backed by Compose snapshot state, so every composable reading it (directly
++ * or through `Settings.isTabStripEnabled`) recomposes and shows / hides the tab strip immediately. Non Compose code
++ * can observe [windowLayout].
 + */
 +object AdaptiveTabStrip {
-+    /** Same threshold Chrome uses to hide its tab strip in narrow windows. */
-+    const val MIN_WINDOW_WIDTH_DP = 412
++    /** Minimum window width (exclusive, in dp) for desktop mode and the tab strip. */
++    const val MIN_DESKTOP_WIDTH_DP = WIDE_SCREEN_WIDTH_DP
++
++    /** Minimum window height (exclusive, in dp) for desktop mode and the tab strip. */
++    const val MIN_DESKTOP_HEIGHT_DP = TALL_SCREEN_HEIGHT_DP
 +
 +    /**
 +     * Coarse description of the current window, used to know when the toolbars need to be rebuilt.
@@ -485,6 +535,22 @@ index 00000000..e4b7639c
 +     */
 +    val isLargeWindow: StateFlow<Boolean?> = largeWindowFlow.asStateFlow()
 +
++    /** Returns whether a window of [screenWidthDp] x [screenHeightDp] uses the desktop layout and tab strip. */
++    fun isLargeWindow(
++        screenWidthDp: Int,
++        screenHeightDp: Int,
++    ): Boolean = screenWidthDp > MIN_DESKTOP_WIDTH_DP && screenHeightDp > MIN_DESKTOP_HEIGHT_DP
++
++    /** Returns whether the window described by [configuration] uses the desktop layout and tab strip. */
++    fun isLargeWindow(
++        configuration: Configuration,
++        context: Context? = null,
++    ): Boolean =
++        isLargeWindow(
++            screenWidthDp = resolveWidthDp(configuration, context),
++            screenHeightDp = resolveHeightDp(configuration, context),
++        )
++
 +    /**
 +     * Updates the state from the window of [context] (the activity hosting the browser).
 +     *
@@ -496,19 +562,17 @@ index 00000000..e4b7639c
 +        configuration: Configuration = context.resources.configuration,
 +    ) {
 +        update(
-+            isTabletScreen = context.isLargeScreenSize(),
-+            screenWidthDp = configuration.screenWidthDp,
-+            screenHeightDp = configuration.screenHeightDp,
++            screenWidthDp = resolveWidthDp(configuration, context),
++            screenHeightDp = resolveHeightDp(configuration, context),
 +        )
 +    }
 +
 +    @VisibleForTesting
 +    internal fun update(
-+        isTabletScreen: Boolean,
 +        screenWidthDp: Int,
 +        screenHeightDp: Int,
 +    ) {
-+        val isAllowed = isTabletScreen && screenWidthDp >= MIN_WINDOW_WIDTH_DP
++        val isAllowed = isLargeWindow(screenWidthDp, screenHeightDp)
 +        if (tabStripAllowedState != isAllowed) {
 +            tabStripAllowedState = isAllowed
 +        }
@@ -519,6 +583,26 @@ index 00000000..e4b7639c
 +                isTallWindow = screenHeightDp > TALL_SCREEN_HEIGHT_DP,
 +            )
 +        largeWindowFlow.value = isAllowed
++    }
++
++    private fun resolveWidthDp(
++        configuration: Configuration,
++        context: Context?,
++    ): Int {
++        val widthDp = configuration.screenWidthDp
++        if (widthDp != Configuration.SCREEN_WIDTH_DP_UNDEFINED && widthDp > 0) return widthDp
++        val metrics = context?.resources?.displayMetrics ?: return 0
++        return (metrics.widthPixels / metrics.density).toInt()
++    }
++
++    private fun resolveHeightDp(
++        configuration: Configuration,
++        context: Context?,
++    ): Int {
++        val heightDp = configuration.screenHeightDp
++        if (heightDp != Configuration.SCREEN_HEIGHT_DP_UNDEFINED && heightDp > 0) return heightDp
++        val metrics = context?.resources?.displayMetrics ?: return 0
++        return (metrics.heightPixels / metrics.density).toInt()
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
@@ -1306,7 +1390,7 @@ index b57f3a1f..c9233991 100644
      )
  }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
-index 6d425f1a..c0c2f37a 100644
+index 6d425f1a..de4ff073 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
 @@ -118,8 +118,8 @@ import org.mozilla.fenix.Config
@@ -1324,7 +1408,7 @@ index 6d425f1a..c0c2f37a 100644
  import org.mozilla.fenix.translations.TranslationsEnabledSettings
  import org.mozilla.fenix.utils.Settings.DeleteDownloadBehavior
  import org.mozilla.fenix.utils.getUndoDelay
-+import org.mozilla.fenix.utils.isLargeScreenSize
++import org.mozilla.fenix.browser.tabstrip.AdaptiveTabStrip
  import org.mozilla.geckoview.GeckoRuntime
  
  internal val ADDITIONAL_BUNDLED_SEARCH_ENGINE_IDS = listOf("reddit", "youtube")
@@ -1336,7 +1420,7 @@ index 6d425f1a..c0c2f37a 100644
 +                // Like the tab strip, desktop / mobile sites follow the window (e.g. a foldable is folded / unfolded).
 +                AdaptiveDesktopModeMiddleware(
 +                    repository = AdaptiveDesktopModeRepository(context = context),
-+                    isInitialWindowLarge = { context.isLargeScreenSize() },
++                    isInitialWindowLarge = { AdaptiveTabStrip.isLargeWindow(context.resources.configuration, context) },
 +                ),
                  ApplicationSearchMiddleware(context),
                  SearchWidgetMiddleware(context),
@@ -2207,10 +2291,10 @@ index 00000000..fef279ff
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 new file mode 100644
-index 00000000..3e52e4e9
+index 00000000..695e15da
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,465 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2617,11 +2701,44 @@ index 00000000..3e52e4e9
 +            assertTrue(store.desktopModeOf("c"))
 +        }
 +
++    @Test
++    fun `tabs owned by another window keep their desktop mode when primary window resizes`() =
++        scope.runTest {
++            val ownSession: EngineSession = mockk(relaxed = true)
++            val secondarySession: EngineSession = mockk(relaxed = true)
++            val store =
++                createStore(
++                    isInitialWindowLarge = false,
++                    tabs =
++                        listOf(
++                            createTab("https://own.com", id = "own", desktopMode = false, engineSession = ownSession),
++                            createTab(
++                                "https://secondary.com",
++                                id = "sec",
++                                desktopMode = false,
++                                engineSession = secondarySession,
++                            ),
++                        ),
++                    selectedTabId = "own",
++                    isTabInAnotherWindow = { it == "sec" },
++                )
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            isLargeWindow.value = true
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            assertTrue(store.desktopModeOf("own"))
++            assertFalse(store.desktopModeOf("sec"))
++            verify(exactly = 1) { ownSession.toggleDesktopMode(enable = true, reload = true) }
++            verify(exactly = 0) { secondarySession.toggleDesktopMode(any(), any()) }
++        }
++
 +    private fun createStore(
 +        isInitialWindowLarge: Boolean = false,
 +        tabs: List<TabSessionState> = emptyList(),
 +        customTabs: List<CustomTabSessionState> = emptyList(),
 +        selectedTabId: String? = tabs.firstOrNull()?.id,
++        isTabInAnotherWindow: (String) -> Boolean = { false },
 +    ) = BrowserStore(
 +        initialState = BrowserState(tabs = tabs, customTabs = customTabs, selectedTabId = selectedTabId),
 +        middleware =
@@ -2630,6 +2747,7 @@ index 00000000..3e52e4e9
 +                    repository = repository,
 +                    isInitialWindowLarge = { isInitialWindowLarge },
 +                    isLargeWindow = isLargeWindow,
++                    isTabInAnotherWindow = isTabInAnotherWindow,
 +                    ioScope = scope,
 +                    mainScope = scope,
 +                ),
@@ -2727,10 +2845,10 @@ index 00000000..eb979e22
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
 new file mode 100644
-index 00000000..904c2f52
+index 00000000..4e4169fb
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,98 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2754,13 +2872,13 @@ index 00000000..904c2f52
 +    @After
 +    fun tearDown() {
 +        // Restore the default state shared by all the tests.
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 1000, screenHeightDp = 800)
++        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 800)
 +    }
 +
 +    @Test
-+    fun `GIVEN an unfolded foldable WHEN the window is updated THEN the tab strip is allowed`() {
-+        // Inner screen of a Galaxy Z Fold.
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 690, screenHeightDp = 829)
++    fun `GIVEN an unfolded foldable or tablet window WHEN updated THEN the tab strip is allowed`() {
++        // Inner screen of a Galaxy Z Fold, tablet / DeX window, and exact threshold boundary (> 600 x > 480).
++        AdaptiveTabStrip.update(screenWidthDp = 690, screenHeightDp = 829)
 +
 +        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
 +        assertEquals(true, AdaptiveTabStrip.isLargeWindow.value)
@@ -2768,48 +2886,51 @@ index 00000000..904c2f52
 +            AdaptiveTabStrip.WindowLayout(isTabStripAllowed = true, isWideWindow = true, isTallWindow = true),
 +            AdaptiveTabStrip.windowLayout.value,
 +        )
++
++        AdaptiveTabStrip.update(screenWidthDp = 601, screenHeightDp = 481)
++        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(true, AdaptiveTabStrip.isLargeWindow.value)
 +    }
 +
 +    @Test
-+    fun `GIVEN a folded foldable WHEN the window is updated THEN the tab strip is not allowed`() {
-+        // Cover screen of a Galaxy Z Fold, in portrait and in landscape.
-+        AdaptiveTabStrip.update(isTabletScreen = false, screenWidthDp = 411, screenHeightDp = 960)
++    fun `GIVEN a phone or narrow split window WHEN updated THEN the tab strip is not allowed`() {
++        // Phone portrait.
++        AdaptiveTabStrip.update(screenWidthDp = 411, screenHeightDp = 960)
 +        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(false, AdaptiveTabStrip.isLargeWindow.value)
 +
-+        AdaptiveTabStrip.update(isTabletScreen = false, screenWidthDp = 960, screenHeightDp = 411)
++        // Phone landscape (too short).
++        AdaptiveTabStrip.update(screenWidthDp = 960, screenHeightDp = 411)
 +        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
 +        assertEquals(false, AdaptiveTabStrip.isLargeWindow.value)
 +        assertEquals(
 +            AdaptiveTabStrip.WindowLayout(isTabStripAllowed = false, isWideWindow = true, isTallWindow = false),
 +            AdaptiveTabStrip.windowLayout.value,
 +        )
-+    }
 +
-+    @Test
-+    fun `GIVEN a tablet screen WHEN the window is narrower than the minimum width THEN the tab strip is not allowed`() {
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 411, screenHeightDp = 800)
++        // Fold/tablet/DeX split-screen narrow or short.
++        AdaptiveTabStrip.update(screenWidthDp = 500, screenHeightDp = 800)
 +        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
-+
-+        AdaptiveTabStrip.update(
-+            isTabletScreen = true,
-+            screenWidthDp = AdaptiveTabStrip.MIN_WINDOW_WIDTH_DP,
-+            screenHeightDp = 800,
-+        )
-+        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
++        AdaptiveTabStrip.update(screenWidthDp = 600, screenHeightDp = 800)
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 480)
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        AdaptiveTabStrip.update(screenWidthDp = 750, screenHeightDp = 420)
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
 +    }
 +
 +    @Test
-+    fun `GIVEN the tab strip preference is enabled WHEN the window changes THEN the tab strip follows the window`() {
++    fun `GIVEN the tab strip preference is enabled WHEN the window resizes THEN the tab strip follows the window`() {
 +        val settings = Settings(testContext)
 +        settings.isTabStripPreferenceEnabled = true
 +        settings.shouldUseBottomToolbar = true
 +
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 690, screenHeightDp = 829)
++        AdaptiveTabStrip.update(screenWidthDp = 690, screenHeightDp = 829)
 +        assertTrue(settings.isTabStripEnabled)
 +        // Since Firefox 158 the tab strip works with the address bar at the bottom: the address bar stays there.
 +        assertEquals(ToolbarPosition.BOTTOM, settings.toolbarPosition)
 +
-+        AdaptiveTabStrip.update(isTabletScreen = false, screenWidthDp = 411, screenHeightDp = 960)
++        AdaptiveTabStrip.update(screenWidthDp = 500, screenHeightDp = 829)
 +        assertFalse(settings.isTabStripEnabled)
 +        assertEquals(ToolbarPosition.BOTTOM, settings.toolbarPosition)
 +        assertTrue(settings.isTabStripPreferenceEnabled)
@@ -2820,7 +2941,7 @@ index 00000000..904c2f52
 +        val settings = Settings(testContext)
 +        settings.isTabStripEnabled = false
 +
-+        AdaptiveTabStrip.update(isTabletScreen = true, screenWidthDp = 1000, screenHeightDp = 800)
++        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 800)
 +
 +        assertFalse(settings.isTabStripPreferenceEnabled)
 +        assertFalse(settings.isTabStripEnabled)

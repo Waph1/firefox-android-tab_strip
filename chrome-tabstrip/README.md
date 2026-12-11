@@ -46,42 +46,44 @@ funzione, e l'app te lo dice prima di aggiornare.
 
 ## Cosa cambia
 
-### Comparsa automatica, come in Chrome (pieghevoli, tablet, multi-finestra)
+### Comparsa automatica, come in Chrome (pieghevoli, tablet, split-screen, Samsung DeX)
 
-| Situazione                                   | Tab strip |
-|----------------------------------------------|-----------|
-| Z Fold **aperto** (schermo interno)          | ✅ visibile |
-| Z Fold **chiuso** (schermo esterno), anche in orizzontale | ❌ nascosta, toolbar da telefono |
-| Tablet                                       | ✅ visibile |
-| Finestra divisa / pop-up più stretta di 412dp | ❌ nascosta |
-| Telefono                                     | ❌ nascosta |
+| Situazione                                            | Tab strip |
+|-------------------------------------------------------|-----------|
+| Z Fold **aperto** (schermo interno)                   | ✅ visibile |
+| Z Fold **chiuso** (schermo esterno)                   | ❌ nascosta, toolbar da telefono |
+| Tablet o Samsung **DeX** (finestra > 600dp × > 480dp) | ✅ visibile |
+| Split-screen o finestra ridimensionata (≤ 600dp × 480dp) | ❌ nascosta, passa al volo alla UI mobile |
+| Telefono in verticale                                 | ❌ nascosta |
 
-Le regole sono quelle di Chrome: la tab strip si mostra quando lo schermo su cui gira l'app è un "tablet"
-(lato corto ≥ 600dp, la stessa soglia di `DeviceFormFactor` di Chrome) **e** la finestra è larga almeno 412dp.
+La regola segue **esclusivamente le dimensioni effettive della finestra** dell'app (larghezza > 600dp e altezza
+> 480dp, le stesse soglie usate dalla toolbar di Firefox): funziona allo stesso modo aprendo/chiudendo un pieghevole,
+ridimensionando una finestra su **Samsung DeX** o attivando lo **split-screen** (con un'altra app o con una seconda
+finestra di Firefox). Non dipende dal fatto che il dispositivo fisico sia un tablet.
 
-Quando si apre o si chiude il telefono:
+Quando si apre o si chiude il telefono, o si ridimensiona la finestra:
 
 - con la **barra degli indirizzi in alto**, la tab strip appare/scompare **al volo**, con un'animazione, e tutto il
   resto si adatta subito: altezza della toolbar e dell'area della pagina, pulsanti della toolbar
   (avanti/indietro/ricarica sugli schermi larghi);
 - con la **barra degli indirizzi in basso** o con la **tab strip in basso** (da Firefox 158 la posizione di entrambe
   si sceglie in **Impostazioni → Personalizza**), Firefox ricostruisce la schermata (si riavvia l'activity, le
-  schede restano dove sono), esattamente come fa Chrome quando un pieghevole passa da "telefono" a "tablet". La barra
+  schede restano dove sono), esattamente come fa Chrome quando cambia formato tra telefono e tablet. La barra
   degli indirizzi resta dove l'hai messa; la tab strip compare in alto o in basso secondo la preferenza.
 
 Upstream, invece, Firefox **disabilita** la tab strip sui pieghevoli (controllo della cerniera in
 `Settings.isTabStripEligible`) e decide una sola volta all'avvio.
 
-### Siti in versione desktop o mobile, seguendo lo schermo
+### Siti in versione desktop o mobile, seguendo la finestra
 
-Come per la tab strip, con le impostazioni predefinite Firefox mostra i siti nella **versione desktop** sugli schermi
-grandi e nella **versione mobile** su quelli piccoli, e passa dall'una all'altra **al volo** quando si apre o si
-chiude il telefono:
+Come per la tab strip, con le impostazioni predefinite Firefox mostra i siti nella **versione desktop** nelle finestre
+grandi e nella **versione mobile** in quelle piccole, e passa dall'una all'altra **al volo** anche ridimensionando la
+finestra in split-screen o su Samsung DeX:
 
-| Situazione                                                              | Siti                |
-|-------------------------------------------------------------------------|---------------------|
-| Z Fold **aperto**, tablet (gli stessi casi in cui compare la tab strip) | 🖥️ versione desktop |
-| Z Fold **chiuso**, telefono, finestra divisa / pop-up stretta           | 📱 versione mobile  |
+| Situazione                                                                     | Siti                |
+|--------------------------------------------------------------------------------|---------------------|
+| Z Fold **aperto**, tablet, finestra DeX larga (> 600dp × > 480dp)              | 🖥️ versione desktop |
+| Z Fold **chiuso**, telefono, finestra stretta in split-screen o DeX ridotta    | 📱 versione mobile  |
 
 - La scheda che stai guardando si **ricarica subito** nella nuova versione (passando, ad es., da `m.sito.com` a
   `sito.com` quando torna desktop); le altre schede si ricaricano quando le selezioni, così aprire o chiudere il
@@ -270,6 +272,24 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
     originale. Non riprova per i sottodomini (ad es. `negozio.sito.it`), gli indirizzi IP o con una porta, né una
     seconda volta se fallisce anche l'indirizzo con «www.». Per riservatezza, non usa il DNS di sistema nelle schede
     private né quando DNS-over-HTTPS è impostato su protezione massima.
+- **Popup delle estensioni nella barra** (`0110`): rende accessibili e comode le estensioni con finestrella popup
+  (come Bitwarden).
+  - Nelle finestre larghe (`> 600dp`), aggiunge nella barra degli indirizzi il pulsante puzzle **Estensioni** con il menu
+    rapido di tutte le estensioni installate (e i relativi badge); puoi **fissare** le preferite direttamente nella
+    barra (con supporto al badge numerico live) e rimuoverle con pressione prolungata.
+  - Il popup dell'estensione si apre in una **finestra flottante** ben proporzionata vicino alla barra (invece di
+    coprire l'intero schermo). Toccando fuori, usando Indietro o il pulsante di riduzione, la finestra si **minimizza**
+    mantenendo viva la sessione dell'estensione in memoria.
+  - Dal menu dei 3 puntini **⋮** (su qualsiasi schermo) o dal pulsante puzzle, la riga **Riapri <estensione>** ripristina
+    al volo la finestra esattamente dove l'avevi lasciata (o la chiude definitivamente con **✕**).
+- **Finestre multiple indipendenti** (`0120`): permette di tenere aperte più finestre di Firefox contemporaneamente
+  (affiancate in split-screen sullo stesso schermo oppure lasciando aperta una finestra su Samsung DeX mentre se ne
+  usa un'altra sul telefono).
+  - Dal menu **⋮ → Nuova finestra** (o con **Ctrl+N**), oppure aprendo Firefox su un secondo schermo / in split-screen,
+    si apre una finestra secondaria completa e indipendente con la propria tab strip, toolbar, estensioni, ricerca e
+    modalità desktop/mobile adattiva alle sue sole dimensioni.
+  - Nel menu contestuale di ogni scheda (pressione lunga o tasto destro): **Sposta in nuova finestra** / **Sposta nella
+    finestra principale**; ogni finestra gestisce esclusivamente le proprie schede senza conflitti.
 
 ## Versione di Firefox
 

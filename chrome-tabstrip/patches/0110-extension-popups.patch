@@ -1,0 +1,1457 @@
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopups.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopups.kt
+new file mode 100644
+index 00000000..dac5ed2e
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopups.kt
+@@ -0,0 +1,196 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.net.Uri
++import android.view.Gravity
++import kotlin.math.roundToInt
++
++internal const val MAX_PINNED_TOOLBAR_EXTENSIONS = 4
++
++private const val POPUP_WIDTH_WIDE_DP = 400
++private const val POPUP_MAX_HEIGHT_WIDE_DP = 560
++private const val POPUP_WIDTH_NARROW_DP = 380
++private const val POPUP_MAX_HEIGHT_NARROW_DP = 520
++private const val POPUP_MARGIN_DP = 12
++private const val POPUP_TOOLBAR_GAP_DP = 4
++private const val POPUP_NARROW_TOP_GAP_DP = 8
++private const val POPUP_MIN_WIDTH_PX = 200
++private const val POPUP_MIN_HEIGHT_PX = 200
++private const val POPUP_NARROW_HEIGHT_RATIO = 0.78f
++
++private const val CMD_PREFIX_OPEN = "ext_open:"
++private const val CMD_PREFIX_REOPEN = "ext_reopen:"
++private const val CMD_PREFIX_CLOSE = "ext_close:"
++private const val CMD_PREFIX_PIN = "ext_pin:"
++private const val CMD_MANAGE = "ext_manage"
++
++/**
++ * Floating geometry for an extension popup dialog inside the current window.
++ *
++ * @property gravity Window gravity flags anchoring the floating dialog.
++ * @property x Horizontal offset from the gravity edge in pixels.
++ * @property y Vertical offset from the gravity edge in pixels.
++ * @property width Dialog width in pixels.
++ * @property height Dialog height in pixels.
++ */
++internal data class ExtensionPopupPlacement(
++    val gravity: Int,
++    val x: Int,
++    val y: Int,
++    val width: Int,
++    val height: Int,
++)
++
++/**
++ * Computes floating dialog dimensions and anchor coordinates for an extension popup.
++ *
++ * On wide windows, anchors to the end edge near the toolbar where extension buttons live. On narrow phone windows or
++ * narrow split-screen panes, centers horizontally and sizes proportionally so it remains comfortable without covering
++ * the entire screen.
++ */
++@Suppress("LongParameterList")
++internal fun extensionPopupPlacement(
++    isWideWindow: Boolean,
++    isToolbarAtBottom: Boolean,
++    tabStripHeight: Int,
++    isTabStripAtBottom: Boolean,
++    toolbarHeight: Int,
++    windowWidth: Int,
++    windowHeight: Int,
++    density: Float,
++): ExtensionPopupPlacement {
++    val safeDensity = density.coerceAtLeast(1f)
++    val margin = (POPUP_MARGIN_DP * safeDensity).roundToInt()
++    val maxWidth = (windowWidth - margin * 2).coerceAtLeast(POPUP_MIN_WIDTH_PX)
++    val targetWidthDp = if (isWideWindow) POPUP_WIDTH_WIDE_DP else POPUP_WIDTH_NARROW_DP
++    val width = minOf((targetWidthDp * safeDensity).roundToInt(), maxWidth)
++
++    val tabStripOnToolbarSide = if (isTabStripAtBottom == isToolbarAtBottom) tabStripHeight else 0
++    val toolbarOffset = tabStripOnToolbarSide + toolbarHeight
++    val verticalGap =
++        ((if (isWideWindow) POPUP_TOOLBAR_GAP_DP else POPUP_NARROW_TOP_GAP_DP) * safeDensity).roundToInt()
++    val y = (toolbarOffset + verticalGap).coerceAtLeast(margin)
++    val availableHeight = (windowHeight - y - margin).coerceAtLeast(POPUP_MIN_HEIGHT_PX)
++
++    val targetHeight =
++        if (isWideWindow) {
++            (POPUP_MAX_HEIGHT_WIDE_DP * safeDensity).roundToInt()
++        } else {
++            minOf(
++                (POPUP_MAX_HEIGHT_NARROW_DP * safeDensity).roundToInt(),
++                (windowHeight * POPUP_NARROW_HEIGHT_RATIO).roundToInt(),
++            )
++        }
++    val height = minOf(targetHeight, availableHeight).coerceAtLeast(minOf(POPUP_MIN_HEIGHT_PX, availableHeight))
++
++    val verticalGravity = if (isToolbarAtBottom) Gravity.BOTTOM else Gravity.TOP
++    val horizontalGravity = if (isWideWindow) Gravity.END else Gravity.CENTER_HORIZONTAL
++    val x = if (isWideWindow) margin else 0
++
++    return ExtensionPopupPlacement(
++        gravity = horizontalGravity or verticalGravity,
++        x = x,
++        y = y,
++        width = width,
++        height = height,
++    )
++}
++
++/**
++ * Returns whether navigating to [url] from inside an extension popup should open a browser tab instead of loading
++ * inside the popup itself. Internal extension pages (`moz-extension://`), `about:`, and inline schemes stay inside.
++ */
++internal fun shouldOpenPopupLinkInTab(url: String): Boolean {
++    val trimmed = url.trim()
++    if (trimmed.isEmpty()) return false
++    return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
++}
++
++/** Formats an extension title together with its active badge text (e.g. `"Bitwarden (2)"`). */
++internal fun formatExtensionActionLabel(
++    label: String,
++    badgeText: String?,
++): String {
++    val badge = badgeText?.trim().orEmpty()
++    return if (badge.isNotEmpty()) "$label ($badge)" else label
++}
++
++/**
++ * Toggles [extensionId] in the ordered pinned extensions list, keeping at most [maxPinned] entries.
++ */
++internal fun togglePinnedExtension(
++    current: List<String>,
++    extensionId: String,
++    maxPinned: Int = MAX_PINNED_TOOLBAR_EXTENSIONS,
++): List<String> {
++    if (maxPinned <= 0) return emptyList()
++    if (extensionId in current) {
++        return current.filterNot { it == extensionId }
++    }
++    val updated = current + extensionId
++    return if (updated.size > maxPinned) updated.takeLast(maxPinned) else updated
++}
++
++/** Typed action triggered from toolbar extension buttons and puzzle menu items. */
++internal sealed interface ExtensionToolbarCommand {
++    data class OpenExtension(
++        val extensionId: String,
++        val isPageAction: Boolean,
++    ) : ExtensionToolbarCommand
++
++    data class ReopenPopup(
++        val extensionId: String,
++    ) : ExtensionToolbarCommand
++
++    data class ClosePopup(
++        val extensionId: String,
++    ) : ExtensionToolbarCommand
++
++    data class TogglePin(
++        val extensionId: String,
++    ) : ExtensionToolbarCommand
++
++    data object ManageExtensions : ExtensionToolbarCommand
++}
++
++internal fun encodeToolbarCommand(command: ExtensionToolbarCommand): String =
++    when (command) {
++        is ExtensionToolbarCommand.OpenExtension ->
++            "$CMD_PREFIX_OPEN${if (command.isPageAction) "1" else "0"}:${Uri.encode(command.extensionId)}"
++        is ExtensionToolbarCommand.ReopenPopup -> "$CMD_PREFIX_REOPEN${Uri.encode(command.extensionId)}"
++        is ExtensionToolbarCommand.ClosePopup -> "$CMD_PREFIX_CLOSE${Uri.encode(command.extensionId)}"
++        is ExtensionToolbarCommand.TogglePin -> "$CMD_PREFIX_PIN${Uri.encode(command.extensionId)}"
++        ExtensionToolbarCommand.ManageExtensions -> CMD_MANAGE
++    }
++
++internal fun parseToolbarCommand(id: String): ExtensionToolbarCommand? =
++    when {
++        id == CMD_MANAGE -> ExtensionToolbarCommand.ManageExtensions
++        id.startsWith(CMD_PREFIX_OPEN) -> {
++            val payload = id.removePrefix(CMD_PREFIX_OPEN)
++            val separator = payload.indexOf(':')
++            if (separator <= 0 || separator >= payload.lastIndex) {
++                null
++            } else {
++                val isPageAction = payload.substring(0, separator) == "1"
++                val extensionId = Uri.decode(payload.substring(separator + 1))
++                ExtensionToolbarCommand.OpenExtension(extensionId = extensionId, isPageAction = isPageAction)
++            }
++        }
++        id.startsWith(CMD_PREFIX_REOPEN) -> {
++            val extensionId = Uri.decode(id.removePrefix(CMD_PREFIX_REOPEN))
++            extensionId.takeIf { it.isNotEmpty() }?.let(ExtensionToolbarCommand::ReopenPopup)
++        }
++        id.startsWith(CMD_PREFIX_CLOSE) -> {
++            val extensionId = Uri.decode(id.removePrefix(CMD_PREFIX_CLOSE))
++            extensionId.takeIf { it.isNotEmpty() }?.let(ExtensionToolbarCommand::ClosePopup)
++        }
++        id.startsWith(CMD_PREFIX_PIN) -> {
++            val extensionId = Uri.decode(id.removePrefix(CMD_PREFIX_PIN))
++            extensionId.takeIf { it.isNotEmpty() }?.let(ExtensionToolbarCommand::TogglePin)
++        }
++        else -> null
++    }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt
+new file mode 100644
+index 00000000..aa80f97e
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsFeature.kt
+@@ -0,0 +1,1090 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.app.Dialog
++import android.content.Context
++import android.content.Intent
++import android.content.SharedPreferences
++import android.graphics.Bitmap
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.Rect
++import android.graphics.RectF
++import android.graphics.Typeface
++import android.graphics.drawable.BitmapDrawable
++import android.graphics.drawable.Drawable
++import android.graphics.drawable.GradientDrawable
++import android.os.Bundle
++import android.text.TextUtils
++import android.util.TypedValue
++import android.view.Gravity
++import android.view.KeyEvent
++import android.view.LayoutInflater
++import android.view.View
++import android.view.ViewGroup
++import android.view.WindowManager
++import android.widget.FrameLayout
++import android.widget.ImageButton
++import android.widget.ImageView
++import android.widget.LinearLayout
++import android.widget.TextView
++import androidx.annotation.VisibleForTesting
++import androidx.appcompat.app.AppCompatActivity
++import androidx.appcompat.content.res.AppCompatResources
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.graphics.painter.BitmapPainter
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.res.stringResource
++import androidx.core.content.ContextCompat
++import androidx.core.graphics.ColorUtils
++import androidx.core.graphics.drawable.toDrawable
++import androidx.core.net.toUri
++import androidx.fragment.app.DialogFragment
++import androidx.navigation.findNavController
++import com.google.android.material.R as materialR
++import java.lang.ref.WeakReference
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.distinctUntilChanged
++import kotlinx.coroutines.flow.distinctUntilChangedBy
++import kotlinx.coroutines.launch
++import mozilla.components.browser.state.action.ContentAction
++import mozilla.components.browser.state.action.CustomTabListAction
++import mozilla.components.browser.state.action.WebExtensionAction
++import mozilla.components.browser.state.selector.findTabOrCustomTab
++import mozilla.components.browser.state.selector.selectedTab
++import mozilla.components.browser.state.state.EngineState
++import mozilla.components.browser.state.state.SessionState
++import mozilla.components.browser.state.state.WebExtensionState
++import mozilla.components.browser.state.state.createCustomTab
++import mozilla.components.compose.browser.toolbar.concept.Action
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarMenu
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton.ContentDescription
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton.Icon
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton.Text
++import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuDivider
++import mozilla.components.concept.engine.EngineSession
++import mozilla.components.concept.engine.EngineView
++import mozilla.components.concept.engine.prompt.PromptRequest
++import mozilla.components.concept.engine.window.WindowRequest
++import mozilla.components.feature.prompts.PromptFeature
++import mozilla.components.support.base.feature.ViewBoundFeatureWrapper
++import mozilla.components.support.ktx.android.content.getColorFromAttr
++import mozilla.components.support.ktx.android.util.dpToPx
++import mozilla.components.ui.icons.R as iconsR
++import org.json.JSONArray
++import org.mozilla.fenix.BuildConfig
++import org.mozilla.fenix.HomeActivity
++import org.mozilla.fenix.NavGraphDirections
++import org.mozilla.fenix.R
++import org.mozilla.fenix.addons.WebExtensionMenuAction
++import org.mozilla.fenix.addons.findWebExtensionMenuAction
++import org.mozilla.fenix.addons.webExtensionMenuActions
++import org.mozilla.fenix.addons.webExtensionMenuActionsWithoutIcons
++import org.mozilla.fenix.browser.tabstrip.AdaptiveTabStrip
++import org.mozilla.fenix.components.menu.MenuAccessPoint
++import org.mozilla.fenix.components.menu.compose.MenuGroup
++import org.mozilla.fenix.components.menu.compose.MenuItem
++import org.mozilla.fenix.ext.components
++import org.mozilla.fenix.ext.requireComponents
++
++private const val PREFS_NAME = "patch_extension_popups"
++private const val PREF_PINNED_IDS = "pinned_extension_ids"
++private const val POPUP_DIALOG_TAG = "patch_extension_popup_dialog"
++private const val ACTION_ICON_SIZE_DP = 24
++private const val CORNER_RADIUS_DP = 16
++private const val STROKE_WIDTH_DP = 1
++private const val HEADER_HEIGHT_DP = 44
++private const val HEADER_HORIZONTAL_PADDING_DP = 12
++private const val HEADER_ICON_SIZE_DP = 20
++private const val HEADER_BUTTON_SIZE_DP = 36
++private const val ELEVATION_DP = 12f
++private const val DIALOG_DIM_AMOUNT = 0.25f
++
++/**
++ * Optional feature "extension popups in toolbar" (`0110-extension-popups.patch`):
++ * - Adds browser extension actions (and pinned extension icons with live badges) to the toolbar on wide windows.
++ * - Renders extension popups (such as Bitwarden) in a floating, well-proportioned dialog instead of full-screen.
++ * - Keeps dismissed popups alive when minimized or tapped outside, and allows reopening or closing them from both the
++ *   toolbar and the 3-dots main menu.
++ */
++object ExtensionPopupsFeature : PatchFeatureHooks {
++    internal data class LiveExtensionPopup(
++        val extensionId: String,
++        val title: String,
++        val icon: Bitmap?,
++        val engineSession: EngineSession,
++        val customTabId: String,
++        val isShowing: Boolean,
++    )
++
++    private val observerStarted = AtomicBoolean(false)
++    private val livePopupsFlow = MutableStateFlow<Map<String, LiveExtensionPopup>>(emptyMap())
++    private val cachedActionsFlow = MutableStateFlow<List<WebExtensionMenuAction>>(emptyList())
++    private val pinnedIdsFlow = MutableStateFlow<List<String>>(emptyList())
++    private var pinsLoaded = false
++    private var activeDialogRef: WeakReference<ExtensionPopupDialogFragment>? = null
++
++    override fun onActivityCreated(activity: HomeActivity) {
++        ensureInitialized(activity.applicationContext)
++    }
++
++    override fun onExtensionPopupOpened(
++        activity: AppCompatActivity,
++        webExtensionState: WebExtensionState,
++    ): Boolean {
++        if (activity.isFinishing || activity.isDestroyed || activity.supportFragmentManager.isStateSaved) {
++            return false
++        }
++        val components = runCatching { activity.components }.getOrNull() ?: return false
++        ensureInitialized(activity.applicationContext)
++
++        val popupSession = webExtensionState.popupSession ?: return false
++        val store = components.core.store
++
++        // Consume immediately so WebExtensionPopupObserver doesn't re-open it if Firefox's observer triggers again.
++        store.dispatch(WebExtensionAction.UpdatePopupSessionAction(webExtensionState.id, popupSession = null))
++
++        // Dismiss any other currently displayed popup dialog cleanly while keeping its session minimized.
++        minimizeActiveDialog()
++
++        // Replace any previously minimized session for this exact same extension.
++        livePopupsFlow.value[webExtensionState.id]?.let { oldPopup ->
++            closePopupResources(components.core.store, oldPopup)
++        }
++
++        val customTab =
++            createCustomTab(
++                    url = "",
++                    source = SessionState.Source.Internal.CustomTab,
++                )
++                .copy(engineState = EngineState(popupSession))
++        store.dispatch(CustomTabListAction.AddCustomTabAction(customTab))
++
++        val cached = cachedActionsFlow.value.firstOrNull { it.extensionId == webExtensionState.id }
++        val title = cached?.label ?: webExtensionState.name?.takeUnless { it.isBlank() } ?: webExtensionState.id
++        val livePopup =
++            LiveExtensionPopup(
++                extensionId = webExtensionState.id,
++                title = title,
++                icon = cached?.icon,
++                engineSession = popupSession,
++                customTabId = customTab.id,
++                isShowing = true,
++            )
++        livePopupsFlow.value = livePopupsFlow.value + (webExtensionState.id to livePopup)
++        PatchFeatureHooks.onToolbarActionsChanged()
++
++        if (livePopup.icon == null) {
++            loadExtensionIconAsync(activity.applicationContext, webExtensionState)
++        }
++
++        showDialogFragment(activity, webExtensionState.id)
++        return true
++    }
++
++    override fun toolbarEndActions(
++        context: Context,
++        isWideWindow: Boolean,
++    ): List<Action> {
++        runCatching { context.components }.getOrNull() ?: return emptyList()
++        ensureInitialized(context.applicationContext)
++
++        val actions = resolveActionsFor(context)
++        val livePopups = livePopupsFlow.value
++        val minimizedCount = livePopups.values.count { !it.isShowing }
++
++        if (actions.isEmpty() && livePopups.isEmpty()) {
++            return emptyList()
++        }
++
++        if (!isWideWindow) {
++            if (minimizedCount == 0) return emptyList()
++            return listOf(
++                Action.ActionButtonRes(
++                    drawableResId = iconsR.drawable.mozac_ic_extension_fill_24,
++                    contentDescription = R.string.extension_popups_toolbar_button,
++                    highlighted = true,
++                    onClick = BrowserToolbarMenu { buildPuzzleMenuItems(context) },
++                ),
++            )
++        }
++
++        val pinnedIds = pinnedIdsFlow.value
++        val pinnedActions =
++            pinnedIds.mapNotNull { extId ->
++                actions.firstOrNull { it.extensionId == extId && !it.isPageAction }
++                    ?: actions.firstOrNull { it.extensionId == extId }
++            }
++
++        val toolbarButtons = mutableListOf<Action>()
++        for (action in pinnedActions) {
++            val isMinimized = livePopups[action.extensionId]?.isShowing == false
++            val drawable = buildBadgedDrawable(context, action)
++            toolbarButtons +=
++                Action.ActionButton(
++                    drawable = drawable,
++                    shouldTint = action.icon == null,
++                    contentDescription = formatExtensionActionLabel(action.label, action.badgeText),
++                    state =
++                        if (action.enabled == false) {
++                            Action.ActionButton.State.DISABLED
++                        } else {
++                            Action.ActionButton.State.DEFAULT
++                        },
++                    highlighted = isMinimized,
++                    onClick =
++                        PatchToolbarEvent(
++                            encodeToolbarCommand(
++                                ExtensionToolbarCommand.OpenExtension(
++                                    extensionId = action.extensionId,
++                                    isPageAction = action.isPageAction,
++                                ),
++                            ),
++                        ),
++                    onLongClick = BrowserToolbarMenu { buildPinnedLongClickMenu(context, action.extensionId) },
++                )
++        }
++
++        toolbarButtons +=
++            Action.ActionButtonRes(
++                drawableResId =
++                    if (minimizedCount > 0) {
++                        iconsR.drawable.mozac_ic_extension_fill_24
++                    } else {
++                        iconsR.drawable.mozac_ic_extension_24
++                    },
++                contentDescription = R.string.extension_popups_toolbar_button,
++                highlighted = minimizedCount > 0,
++                onClick = BrowserToolbarMenu { buildPuzzleMenuItems(context) },
++            )
++
++        return toolbarButtons
++    }
++
++    override fun onToolbarEvent(
++        context: Context,
++        event: PatchToolbarEvent,
++    ): Boolean {
++        val command = parseToolbarCommand(event.id) ?: return false
++        when (command) {
++            is ExtensionToolbarCommand.OpenExtension -> {
++                val existing = livePopupsFlow.value[command.extensionId]
++                if (existing != null) {
++                    if (!existing.isShowing) {
++                        context.findAppCompatActivity()?.let { reopenPopup(it, command.extensionId) }
++                    } else {
++                        minimizeActiveDialog()
++                    }
++                    return true
++                }
++                val components = runCatching { context.components }.getOrNull() ?: return true
++                val activeTabId = PatchFeatureHooks.activeTabIdFor(context)
++                val action =
++                    components.core.store.state.findWebExtensionMenuAction(
++                        extensionId = command.extensionId,
++                        isPageAction = command.isPageAction,
++                    ) {
++                        activeTabId?.let(::findTabOrCustomTab) ?: selectedTab
++                    }
++                action?.onClick?.invoke()
++            }
++            is ExtensionToolbarCommand.ReopenPopup -> {
++                context.findAppCompatActivity()?.let { reopenPopup(it, command.extensionId) }
++            }
++            is ExtensionToolbarCommand.ClosePopup -> {
++                closePopup(context, command.extensionId)
++            }
++            is ExtensionToolbarCommand.TogglePin -> {
++                togglePin(context.applicationContext, command.extensionId)
++            }
++            ExtensionToolbarCommand.ManageExtensions -> {
++                val homeActivity = context.findHomeActivity()
++                if (homeActivity != null) {
++                    runCatching {
++                        homeActivity.findNavController(R.id.container)
++                            .navigate(NavGraphDirections.actionGlobalAddonsManagementFragment())
++                    }
++                } else {
++                    val intent =
++                        Intent(context, HomeActivity::class.java).apply {
++                            action = Intent.ACTION_VIEW
++                            data = "${BuildConfig.DEEP_LINK_SCHEME}://settings_addon_manager".toUri()
++                            addFlags(
++                                Intent.FLAG_ACTIVITY_NEW_TASK or
++                                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
++                            )
++                        }
++                    context.startActivity(intent)
++                }
++            }
++        }
++        return true
++    }
++
++    @Composable
++    override fun MainMenuItems(accessPoint: MenuAccessPoint) {
++        if (accessPoint != MenuAccessPoint.Browser && accessPoint != MenuAccessPoint.Home) return
++        val livePopups by livePopupsFlow.collectAsState()
++        val minimized = livePopups.values.filter { !it.isShowing }
++        if (minimized.isEmpty()) return
++
++        val context = LocalContext.current
++        val dismissMenu = LocalDismissMainMenu.current
++
++        MenuGroup {
++            for (popup in minimized) {
++                MenuItem(
++                    label = stringResource(R.string.extension_popups_reopen, popup.title),
++                    beforeIconPainter =
++                        popup.icon?.let { BitmapPainter(it.asImageBitmap()) }
++                            ?: painterResource(iconsR.drawable.mozac_ic_extension_24),
++                    description = stringResource(R.string.extension_popups_minimized_description),
++                    onClick = {
++                        dismissMenu()
++                        context.findAppCompatActivity()?.let { reopenPopup(it, popup.extensionId) }
++                    },
++                    showDivider = true,
++                    afterIconPainter = painterResource(iconsR.drawable.mozac_ic_cross_24),
++                    afterIconDescription = stringResource(R.string.extension_popups_close),
++                    onAfterIconClick = { closePopup(context, popup.extensionId) },
++                )
++            }
++        }
++    }
++
++    internal fun isPinned(
++        context: Context,
++        extensionId: String,
++    ): Boolean {
++        ensurePinsLoaded(context.applicationContext)
++        return extensionId in pinnedIdsFlow.value
++    }
++
++    internal fun togglePin(
++        context: Context,
++        extensionId: String,
++    ) {
++        val appContext = context.applicationContext
++        ensurePinsLoaded(appContext)
++        val updated = togglePinnedExtension(pinnedIdsFlow.value, extensionId)
++        pinnedIdsFlow.value = updated
++        savePinnedIds(appContext, updated)
++        PatchFeatureHooks.onToolbarActionsChanged()
++    }
++
++    internal fun getPopup(extensionId: String): LiveExtensionPopup? = livePopupsFlow.value[extensionId]
++
++    internal fun registerActiveDialog(dialog: ExtensionPopupDialogFragment) {
++        activeDialogRef = WeakReference(dialog)
++    }
++
++    internal fun clearActiveDialogIfMatches(dialog: ExtensionPopupDialogFragment) {
++        if (activeDialogRef?.get() === dialog) {
++            activeDialogRef = null
++        }
++    }
++
++    internal fun markMinimized(extensionId: String) {
++        val existing = livePopupsFlow.value[extensionId] ?: return
++        if (!existing.isShowing) return
++        livePopupsFlow.value = livePopupsFlow.value + (extensionId to existing.copy(isShowing = false))
++        PatchFeatureHooks.onToolbarActionsChanged()
++    }
++
++    internal fun reopenPopup(
++        activity: AppCompatActivity,
++        extensionId: String,
++    ) {
++        if (activity.isFinishing || activity.isDestroyed || activity.supportFragmentManager.isStateSaved) return
++        val popup = livePopupsFlow.value[extensionId] ?: return
++        minimizeActiveDialog()
++        livePopupsFlow.value = livePopupsFlow.value + (extensionId to popup.copy(isShowing = true))
++        PatchFeatureHooks.onToolbarActionsChanged()
++        showDialogFragment(activity, extensionId)
++    }
++
++    internal fun closePopup(
++        context: Context,
++        extensionId: String,
++    ) {
++        val activeDialog = activeDialogRef?.get()
++        if (activeDialog != null && activeDialog.extensionIdArg == extensionId) {
++            activeDialog.closePermanently()
++            return
++        }
++        finalizeClosePopup(context, extensionId)
++    }
++
++    internal fun finalizeClosePopup(
++        context: Context,
++        extensionId: String,
++    ) {
++        val removed = livePopupsFlow.value[extensionId] ?: return
++        livePopupsFlow.value = livePopupsFlow.value - extensionId
++        runCatching { context.components.core.store }.getOrNull()?.let { store ->
++            closePopupResources(store, removed)
++        }
++        PatchFeatureHooks.onToolbarActionsChanged()
++    }
++
++    private fun minimizeActiveDialog() {
++        val currentDialog = activeDialogRef?.get() ?: return
++        if (currentDialog.isAdded) {
++            currentDialog.dismissAllowingStateLoss()
++        }
++    }
++
++    private fun showDialogFragment(
++        activity: AppCompatActivity,
++        extensionId: String,
++    ) {
++        val fm = activity.supportFragmentManager
++        if (fm.isStateSaved) return
++        (fm.findFragmentByTag(POPUP_DIALOG_TAG) as? ExtensionPopupDialogFragment)?.dismissAllowingStateLoss()
++        ExtensionPopupDialogFragment.newInstance(extensionId).showNow(fm, POPUP_DIALOG_TAG)
++    }
++
++    private fun closePopupResources(
++        store: mozilla.components.browser.state.store.BrowserStore,
++        popup: LiveExtensionPopup,
++    ) {
++        runCatching { popup.engineSession.close() }
++        store.dispatch(CustomTabListAction.RemoveCustomTabAction(popup.customTabId))
++    }
++
++    private fun ensureInitialized(appContext: Context) {
++        ensurePinsLoaded(appContext)
++        if (!observerStarted.compareAndSet(false, true)) return
++        val components = runCatching { appContext.components }.getOrNull() ?: return
++        val store = components.core.store
++        val scope = components.applicationScope
++        val iconSizePx = ACTION_ICON_SIZE_DP.dpToPx(appContext.resources.displayMetrics)
++
++        scope.launch {
++            store.stateFlow
++                .webExtensionMenuActions(iconSizePx) { selectedTab }
++                .distinctUntilChanged()
++                .collect { actions ->
++                    cachedActionsFlow.value = actions
++                    PatchFeatureHooks.onToolbarActionsChanged()
++                }
++        }
++
++        scope.launch {
++            store.stateFlow
++                .distinctUntilChangedBy { it.extensions }
++                .collect { state ->
++                    val stalePopups =
++                        livePopupsFlow.value.values.filter { popup ->
++                            val ext = state.extensions[popup.extensionId]
++                            ext == null || !ext.enabled
++                        }
++                    if (stalePopups.isNotEmpty()) {
++                        var map = livePopupsFlow.value
++                        for (stale in stalePopups) {
++                            map = map - stale.extensionId
++                            closePopupResources(store, stale)
++                        }
++                        livePopupsFlow.value = map
++                        PatchFeatureHooks.onToolbarActionsChanged()
++                    }
++                }
++        }
++    }
++
++    private fun resolveActionsFor(context: Context): List<WebExtensionMenuAction> {
++        val components = runCatching { context.components }.getOrNull() ?: return emptyList()
++        val windowTabId = PatchFeatureHooks.activeTabIdFor(context)
++        val cached = cachedActionsFlow.value
++        if (windowTabId == null && cached.isNotEmpty()) {
++            return cached
++        }
++        val iconsByExtension = cached.associate { it.extensionId to it.icon }
++        val baseActions =
++            components.core.store.state.webExtensionMenuActionsWithoutIcons {
++                windowTabId?.let(::findTabOrCustomTab) ?: selectedTab
++            }
++        return baseActions.map { action ->
++            val icon = iconsByExtension[action.extensionId]
++            if (icon != null) action.copy(icon = icon) else action
++        }
++    }
++
++    private fun loadExtensionIconAsync(
++        appContext: Context,
++        webExtensionState: WebExtensionState,
++    ) {
++        val components = runCatching { appContext.components }.getOrNull() ?: return
++        val iconLoader = webExtensionState.browserAction?.loadIcon ?: return
++        val iconSizePx = ACTION_ICON_SIZE_DP.dpToPx(appContext.resources.displayMetrics)
++        components.applicationScope.launch(Dispatchers.Main) {
++            val bitmap = runCatching { iconLoader.invoke(iconSizePx) }.getOrNull() ?: return@launch
++            val current = livePopupsFlow.value[webExtensionState.id] ?: return@launch
++            livePopupsFlow.value = livePopupsFlow.value + (webExtensionState.id to current.copy(icon = bitmap))
++            activeDialogRef?.get()?.takeIf { it.extensionIdArg == webExtensionState.id }?.updateTitleIcon(bitmap)
++        }
++    }
++
++    private fun ensurePinsLoaded(appContext: Context) {
++        if (pinsLoaded) return
++        pinsLoaded = true
++        val raw = prefs(appContext).getString(PREF_PINNED_IDS, null) ?: return
++        val loaded =
++            runCatching {
++                val arr = JSONArray(raw)
++                List(arr.length()) { i -> arr.getString(i) }
++            }.getOrDefault(emptyList())
++        pinnedIdsFlow.value = loaded
++    }
++
++    private fun savePinnedIds(
++        appContext: Context,
++        ids: List<String>,
++    ) {
++        val arr = JSONArray()
++        ids.forEach { arr.put(it) }
++        prefs(appContext).edit().putString(PREF_PINNED_IDS, arr.toString()).apply()
++    }
++
++    private fun prefs(appContext: Context): SharedPreferences =
++        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
++
++    private fun buildPinnedLongClickMenu(
++        context: Context,
++        extensionId: String,
++    ): List<BrowserToolbarMenuItem> =
++        buildList {
++            if (livePopupsFlow.value[extensionId]?.isShowing == false) {
++                add(
++                    BrowserToolbarMenuButton(
++                        icon = Icon.DrawableResIcon(iconsR.drawable.mozac_ic_extension_fill_24),
++                        text = Text.StringResText(R.string.extension_popups_menu_reopen_short),
++                        contentDescription =
++                            ContentDescription.StringResContentDescription(R.string.extension_popups_menu_reopen_short),
++                        onClick = PatchToolbarEvent(encodeToolbarCommand(ExtensionToolbarCommand.ReopenPopup(extensionId))),
++                    ),
++                )
++                add(
++                    BrowserToolbarMenuButton(
++                        icon = Icon.DrawableResIcon(iconsR.drawable.mozac_ic_cross_24),
++                        text = Text.StringResText(R.string.extension_popups_close),
++                        contentDescription = ContentDescription.StringResContentDescription(R.string.extension_popups_close),
++                        onClick = PatchToolbarEvent(encodeToolbarCommand(ExtensionToolbarCommand.ClosePopup(extensionId))),
++                    ),
++                )
++                add(BrowserToolbarMenuDivider)
++            }
++            add(
++                BrowserToolbarMenuButton(
++                    icon = Icon.DrawableResIcon(iconsR.drawable.mozac_ic_pin_24),
++                    text = Text.StringResText(R.string.extension_popups_unpin),
++                    contentDescription = ContentDescription.StringResContentDescription(R.string.extension_popups_unpin),
++                    onClick = PatchToolbarEvent(encodeToolbarCommand(ExtensionToolbarCommand.TogglePin(extensionId))),
++                ),
++            )
++        }
++
++    private fun buildPuzzleMenuItems(context: Context): List<BrowserToolbarMenuItem> =
++        buildList {
++            val minimized = livePopupsFlow.value.values.filter { !it.isShowing }
++            if (minimized.isNotEmpty()) {
++                for (popup in minimized) {
++                    val reopenLabel = context.getString(R.string.extension_popups_reopen, popup.title)
++                    add(
++                        BrowserToolbarMenuButton(
++                            icon =
++                                popup.icon?.let { Icon.DrawableIcon(it.toDrawable(context.resources), shouldTint = false) }
++                                    ?: Icon.DrawableResIcon(iconsR.drawable.mozac_ic_extension_fill_24),
++                            text = Text.StringText(reopenLabel),
++                            contentDescription = ContentDescription.StringContentDescription(reopenLabel),
++                            onClick =
++                                PatchToolbarEvent(
++                                    encodeToolbarCommand(ExtensionToolbarCommand.ReopenPopup(popup.extensionId)),
++                                ),
++                        ),
++                    )
++                }
++                add(BrowserToolbarMenuDivider)
++            }
++
++            val actions = resolveActionsFor(context)
++            for (action in actions) {
++                val displayLabel = formatExtensionActionLabel(action.label, action.badgeText)
++                add(
++                    BrowserToolbarMenuButton(
++                        icon =
++                            action.icon?.let { Icon.DrawableIcon(it.toDrawable(context.resources), shouldTint = false) }
++                                ?: Icon.DrawableResIcon(iconsR.drawable.mozac_ic_extension_24),
++                        text = Text.StringText(displayLabel),
++                        contentDescription = ContentDescription.StringContentDescription(displayLabel),
++                        onClick =
++                            if (action.enabled == false) {
++                                null
++                            } else {
++                                PatchToolbarEvent(
++                                    encodeToolbarCommand(
++                                        ExtensionToolbarCommand.OpenExtension(
++                                            extensionId = action.extensionId,
++                                            isPageAction = action.isPageAction,
++                                        ),
++                                    ),
++                                )
++                            },
++                    ),
++                )
++            }
++
++            if (actions.isNotEmpty()) {
++                add(BrowserToolbarMenuDivider)
++            }
++            add(
++                BrowserToolbarMenuButton(
++                    icon = Icon.DrawableResIcon(iconsR.drawable.mozac_ic_settings_24),
++                    text = Text.StringResText(R.string.extension_popups_manage),
++                    contentDescription = ContentDescription.StringResContentDescription(R.string.extension_popups_manage),
++                    onClick = PatchToolbarEvent(encodeToolbarCommand(ExtensionToolbarCommand.ManageExtensions)),
++                ),
++            )
++        }
++
++    private fun buildBadgedDrawable(
++        context: Context,
++        action: WebExtensionMenuAction,
++    ): Drawable? {
++        val baseBitmap = action.icon ?: return AppCompatResources.getDrawable(context, iconsR.drawable.mozac_ic_extension_24)
++        val badgeText = action.badgeText?.trim().orEmpty()
++        if (badgeText.isEmpty()) {
++            return baseBitmap.toDrawable(context.resources)
++        }
++
++        val sizePx = ACTION_ICON_SIZE_DP.dpToPx(context.resources.displayMetrics).coerceAtLeast(baseBitmap.width)
++        val output = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
++        val canvas = Canvas(output)
++        canvas.drawBitmap(baseBitmap, null, Rect(0, 0, sizePx, sizePx), null)
++
++        val bgPaint =
++            Paint(Paint.ANTI_ALIAS_FLAG).apply {
++                color = action.badgeBackgroundColor ?: Color.rgb(32, 96, 200)
++            }
++        val textPaint =
++            Paint(Paint.ANTI_ALIAS_FLAG).apply {
++                color = action.badgeTextColor ?: Color.WHITE
++                textSize = sizePx * 0.36f
++                typeface = Typeface.DEFAULT_BOLD
++                textAlign = Paint.Align.CENTER
++            }
++        val clipped = if (badgeText.length > 4) badgeText.take(4) else badgeText
++        val textWidth = textPaint.measureText(clipped)
++        val padH = sizePx * 0.08f
++        val pillWidth = maxOf(sizePx * 0.44f, textWidth + padH * 2f).coerceAtMost(sizePx.toFloat())
++        val pillHeight = sizePx * 0.44f
++        val pillRect = RectF(sizePx - pillWidth, sizePx - pillHeight, sizePx.toFloat(), sizePx.toFloat())
++        canvas.drawRoundRect(pillRect, pillHeight / 2f, pillHeight / 2f, bgPaint)
++        val baseline = pillRect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
++        canvas.drawText(clipped, pillRect.centerX(), baseline, textPaint)
++        return BitmapDrawable(context.resources, output)
++    }
++
++    @VisibleForTesting
++    internal fun resetForTests() {
++        livePopupsFlow.value = emptyMap()
++        cachedActionsFlow.value = emptyList()
++        pinnedIdsFlow.value = emptyList()
++        pinsLoaded = false
++        observerStarted.set(false)
++        activeDialogRef = null
++    }
++}
++
++/**
++ * Floating dialog displaying a live extension popup [EngineView]. Dismissing via outside tap or the minimize button
++ * closes the window cleanly while preserving the underlying [EngineSession] so it can be reopened without losing state.
++ */
++class ExtensionPopupDialogFragment : DialogFragment(), EngineSession.Observer {
++    private val promptFeature = ViewBoundFeatureWrapper<PromptFeature>()
++    private var engineView: EngineView? = null
++    private var titleIconView: ImageView? = null
++    private var pinButton: ImageButton? = null
++    private var observedSession: EngineSession? = null
++    private var canGoBack = false
++    private var closingPermanently = false
++
++    internal val extensionIdArg: String
++        get() = arguments?.getString(ARG_EXTENSION_ID).orEmpty()
++
++    override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
++        val context = requireContext()
++        val settings = context.components.settings
++        val resources = context.resources
++        val isWideWindow = AdaptiveTabStrip.isLargeWindow(resources.configuration, context)
++        val placement =
++            extensionPopupPlacement(
++                isWideWindow = isWideWindow,
++                isToolbarAtBottom = settings.shouldUseBottomToolbar,
++                tabStripHeight =
++                    if (settings.isTabStripEnabled) resources.getDimensionPixelSize(R.dimen.tab_strip_height) else 0,
++                isTabStripAtBottom = settings.shouldUseBottomTabStrip,
++                toolbarHeight = resources.getDimensionPixelSize(R.dimen.composable_browser_toolbar_height),
++                windowWidth = resources.displayMetrics.widthPixels,
++                windowHeight = resources.displayMetrics.heightPixels,
++                density = resources.displayMetrics.density,
++            )
++
++        return object : Dialog(context, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar) {
++            init {
++                setCanceledOnTouchOutside(true)
++                window?.apply {
++                    setBackgroundDrawable(Color.TRANSPARENT.toDrawable())
++                    setGravity(placement.gravity)
++                    setLayout(placement.width, placement.height)
++                    attributes =
++                        attributes.apply {
++                            x = placement.x
++                            y = placement.y
++                            dimAmount = DIALOG_DIM_AMOUNT
++                        }
++                    addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
++                    setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
++                    setWindowAnimations(android.R.style.Animation_Dialog)
++                }
++            }
++
++            override fun onKeyDown(
++                keyCode: Int,
++                event: KeyEvent,
++            ): Boolean {
++                if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
++                    dismiss()
++                    return true
++                }
++                return super.onKeyDown(keyCode, event)
++            }
++
++            @Deprecated("Deprecated in Java")
++            override fun onBackPressed() {
++                val session = observedSession
++                if (canGoBack && session != null) {
++                    session.goBack()
++                } else {
++                    dismiss()
++                }
++            }
++        }
++    }
++
++    override fun onCreateView(
++        inflater: LayoutInflater,
++        container: ViewGroup?,
++        savedInstanceState: Bundle?,
++    ): View {
++        val context = requireContext()
++        val popup = ExtensionPopupsFeature.getPopup(extensionIdArg)
++        if (popup == null) {
++            dismissAllowingStateLoss()
++            return View(context)
++        }
++
++        val density = context.resources.displayMetrics.density
++        val surfaceColor = context.getColorFromAttr(materialR.attr.colorSurface)
++        val onSurfaceColor = context.getColorFromAttr(materialR.attr.colorOnSurface)
++        val onSurfaceVariant = context.getColorFromAttr(materialR.attr.colorOnSurfaceVariant)
++        val outlineColor = ColorUtils.setAlphaComponent(onSurfaceColor, 48)
++
++        val root =
++            LinearLayout(context).apply {
++                orientation = LinearLayout.VERTICAL
++                background =
++                    GradientDrawable().apply {
++                        setColor(surfaceColor)
++                        cornerRadius = CORNER_RADIUS_DP * density
++                        setStroke((STROKE_WIDTH_DP * density).toInt(), outlineColor)
++                    }
++                elevation = ELEVATION_DP * density
++                clipToOutline = true
++            }
++
++        val header =
++            LinearLayout(context).apply {
++                orientation = LinearLayout.HORIZONTAL
++                gravity = Gravity.CENTER_VERTICAL
++                val hPad = (HEADER_HORIZONTAL_PADDING_DP * density).toInt()
++                setPadding(hPad, 0, hPad / 2, 0)
++            }
++
++        val iconView =
++            ImageView(context).apply {
++                val size = (HEADER_ICON_SIZE_DP * density).toInt()
++                layoutParams = LinearLayout.LayoutParams(size, size)
++                if (popup.icon != null) {
++                    setImageBitmap(popup.icon)
++                } else {
++                    setImageResource(iconsR.drawable.mozac_ic_extension_24)
++                    setColorFilter(onSurfaceColor)
++                }
++            }
++        titleIconView = iconView
++        header.addView(iconView)
++
++        val titleView =
++            TextView(context).apply {
++                text = popup.title
++                setTextColor(onSurfaceColor)
++                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
++                setTypeface(typeface, Typeface.BOLD)
++                maxLines = 1
++                ellipsize = TextUtils.TruncateAt.END
++                val params =
++                    LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
++                        marginStart = (10 * density).toInt()
++                        marginEnd = (4 * density).toInt()
++                    }
++                layoutParams = params
++            }
++        header.addView(titleView)
++
++        val btnSize = (HEADER_BUTTON_SIZE_DP * density).toInt()
++        val pinBtn =
++            createHeaderButton(
++                context = context,
++                sizePx = btnSize,
++                iconRes =
++                    if (ExtensionPopupsFeature.isPinned(context, popup.extensionId)) {
++                        iconsR.drawable.mozac_ic_pin_fill_24
++                    } else {
++                        iconsR.drawable.mozac_ic_pin_24
++                    },
++                tint = onSurfaceVariant,
++                description = getString(R.string.extension_popups_pin_toggle),
++            ) {
++                ExtensionPopupsFeature.togglePin(context, popup.extensionId)
++                updatePinIcon()
++            }
++        pinButton = pinBtn
++        header.addView(pinBtn)
++
++        val minimizeBtn =
++            createHeaderButton(
++                context = context,
++                sizePx = btnSize,
++                iconRes = iconsR.drawable.mozac_ic_chevron_down_24,
++                tint = onSurfaceVariant,
++                description = getString(R.string.extension_popups_minimize),
++            ) {
++                dismiss()
++            }
++        header.addView(minimizeBtn)
++
++        val closeBtn =
++            createHeaderButton(
++                context = context,
++                sizePx = btnSize,
++                iconRes = iconsR.drawable.mozac_ic_cross_24,
++                tint = onSurfaceVariant,
++                description = getString(R.string.extension_popups_close),
++            ) {
++                closePermanently()
++            }
++        header.addView(closeBtn)
++
++        root.addView(
++            header,
++            LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.MATCH_PARENT,
++                (HEADER_HEIGHT_DP * density).toInt(),
++            ),
++        )
++
++        val divider =
++            View(context).apply {
++                setBackgroundColor(outlineColor)
++            }
++        root.addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (1 * density).toInt()))
++
++        val engineContainer = FrameLayout(context)
++        val createdEngineView = context.components.core.engine.createView(context)
++        engineView = createdEngineView
++        engineContainer.addView(
++            createdEngineView.asView(),
++            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
++        )
++        root.addView(engineContainer, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
++
++        return root
++    }
++
++    override fun onViewCreated(
++        view: View,
++        savedInstanceState: Bundle?,
++    ) {
++        super.onViewCreated(view, savedInstanceState)
++        val popup = ExtensionPopupsFeature.getPopup(extensionIdArg) ?: return
++        ExtensionPopupsFeature.registerActiveDialog(this)
++        observedSession = popup.engineSession
++        engineView?.render(popup.engineSession)
++
++        val components = requireComponents
++        promptFeature.set(
++            feature =
++                PromptFeature(
++                    activity = requireActivity(),
++                    store = components.core.store,
++                    customTabId = popup.customTabId,
++                    fragmentManager = childFragmentManager,
++                    tabsUseCases = components.useCases.tabsUseCases,
++                    isSuggestEmailMaskEnabled = { components.settings.isEmailMaskSuggestionEnabled },
++                    isEmailMaskFeatureEnabled = { components.settings.isEmailMaskFeatureEnabled },
++                    fileUploadsDirCleaner = components.core.fileUploadsDirCleaner,
++                    onNeedToRequestPermissions = { permissions ->
++                        requestPermissions(permissions, REQUEST_CODE_PROMPT_PERMISSIONS)
++                    },
++                ),
++            owner = this,
++            view = view,
++        )
++    }
++
++    override fun onStart() {
++        super.onStart()
++        observedSession?.register(this)
++    }
++
++    override fun onStop() {
++        super.onStop()
++        observedSession?.unregister(this)
++    }
++
++    override fun onDestroyView() {
++        observedSession?.unregister(this)
++        engineView?.release()
++        engineView = null
++        titleIconView = null
++        pinButton = null
++        ExtensionPopupsFeature.clearActiveDialogIfMatches(this)
++
++        val extId = extensionIdArg
++        val hostActivity = activity
++        val isConfigChange = hostActivity?.isChangingConfigurations == true
++        if (closingPermanently) {
++            context?.let { ExtensionPopupsFeature.finalizeClosePopup(it, extId) }
++        } else if (!isConfigChange) {
++            ExtensionPopupsFeature.markMinimized(extId)
++        }
++        observedSession = null
++        super.onDestroyView()
++    }
++
++    override fun onPromptRequest(promptRequest: PromptRequest) {
++        val popup = ExtensionPopupsFeature.getPopup(extensionIdArg) ?: return
++        requireComponents.core.store.dispatch(
++            ContentAction.UpdatePromptRequestAction(popup.customTabId, promptRequest),
++        )
++    }
++
++    override fun onWindowRequest(windowRequest: WindowRequest) {
++        when (windowRequest.type) {
++            WindowRequest.Type.CLOSE -> closePermanently()
++            WindowRequest.Type.OPEN -> {
++                val url = windowRequest.url
++                if (shouldOpenPopupLinkInTab(url)) {
++                    val parentTabId = context?.let(PatchFeatureHooks::activeTabIdFor)
++                    requireComponents.useCases.tabsUseCases.addTab(
++                        url = url,
++                        selectTab = parentTabId == null,
++                        parentId = parentTabId,
++                    )
++                    dismissAllowingStateLoss()
++                } else {
++                    observedSession?.loadUrl(url)
++                }
++            }
++        }
++    }
++
++    override fun onNavigationStateChange(
++        canGoBack: Boolean?,
++        canGoForward: Boolean?,
++    ) {
++        canGoBack?.let { this.canGoBack = it }
++    }
++
++    @Suppress("OVERRIDE_DEPRECATION")
++    override fun onRequestPermissionsResult(
++        requestCode: Int,
++        permissions: Array<String>,
++        grantResults: IntArray,
++    ) {
++        if (requestCode == REQUEST_CODE_PROMPT_PERMISSIONS) {
++            promptFeature.get()?.onPermissionsResult(permissions, grantResults)
++        }
++    }
++
++    internal fun updateTitleIcon(bitmap: Bitmap) {
++        titleIconView?.apply {
++            clearColorFilter()
++            setImageBitmap(bitmap)
++        }
++    }
++
++    internal fun closePermanently() {
++        closingPermanently = true
++        dismissAllowingStateLoss()
++    }
++
++    private fun updatePinIcon() {
++        val context = context ?: return
++        val res =
++            if (ExtensionPopupsFeature.isPinned(context, extensionIdArg)) {
++                iconsR.drawable.mozac_ic_pin_fill_24
++            } else {
++                iconsR.drawable.mozac_ic_pin_24
++            }
++        pinButton?.setImageResource(res)
++    }
++
++    private fun createHeaderButton(
++        context: Context,
++        sizePx: Int,
++        iconRes: Int,
++        tint: Int,
++        description: String,
++        onClick: () -> Unit,
++    ): ImageButton =
++        ImageButton(context).apply {
++            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
++            val rippleAttr = TypedValue()
++            context.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, rippleAttr, true)
++            if (rippleAttr.resourceId != 0) {
++                background = ContextCompat.getDrawable(context, rippleAttr.resourceId)
++            } else {
++                setBackgroundColor(Color.TRANSPARENT)
++            }
++            setImageResource(iconRes)
++            setColorFilter(tint)
++            contentDescription = description
++            scaleType = ImageView.ScaleType.CENTER_INSIDE
++            setOnClickListener { onClick() }
++        }
++
++    companion object {
++        private const val ARG_EXTENSION_ID = "extension_id"
++        private const val REQUEST_CODE_PROMPT_PERMISSIONS = 1
++
++        internal fun newInstance(extensionId: String): ExtensionPopupDialogFragment =
++            ExtensionPopupDialogFragment().apply {
++                arguments = Bundle().apply { putString(ARG_EXTENSION_ID, extensionId) }
++            }
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/res/values-it/extension_popups_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/extension_popups_strings.xml
+new file mode 100644
+index 00000000..d71348b1
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/res/values-it/extension_popups_strings.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<resources>
++    <string name="extension_popups_toolbar_button">Estensioni</string>
++    <string name="extension_popups_manage">Gestisci estensioni</string>
++    <string name="extension_popups_reopen">Riapri %1$s</string>
++    <string name="extension_popups_menu_reopen_short">Riapri finestra</string>
++    <string name="extension_popups_minimized_description">Finestra estensione attiva in background</string>
++    <string name="extension_popups_minimize">Riduci finestra estensione</string>
++    <string name="extension_popups_close">Chiudi finestra estensione</string>
++    <string name="extension_popups_pin_toggle">Fissa o rimuovi dalla barra</string>
++    <string name="extension_popups_unpin">Rimuovi dalla barra</string>
++</resources>
+diff --git a/mobile/android/fenix/app/src/main/res/values/extension_popups_strings.xml b/mobile/android/fenix/app/src/main/res/values/extension_popups_strings.xml
+new file mode 100644
+index 00000000..6196b55e
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/res/values/extension_popups_strings.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- This Source Code Form is subject to the terms of the Mozilla Public
++   - License, v. 2.0. If a copy of the MPL was not distributed with this
++   - file, You can obtain one at http://mozilla.org/MPL/2.0/. -->
++<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
++    <string name="extension_popups_toolbar_button">Extensions</string>
++    <string name="extension_popups_manage">Manage extensions</string>
++    <string name="extension_popups_reopen">Reopen %1$s</string>
++    <string name="extension_popups_menu_reopen_short">Reopen window</string>
++    <string name="extension_popups_minimized_description">Keep-alive extension window</string>
++    <string name="extension_popups_minimize">Minimize extension window</string>
++    <string name="extension_popups_close">Close extension window</string>
++    <string name="extension_popups_pin_toggle">Pin or unpin from toolbar</string>
++    <string name="extension_popups_unpin">Unpin from toolbar</string>
++</resources>
+diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsTest.kt
+new file mode 100644
+index 00000000..80684e90
+--- /dev/null
++++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/ExtensionPopupsTest.kt
+@@ -0,0 +1,111 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.view.Gravity
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++
++@RunWith(RobolectricTestRunner::class)
++class ExtensionPopupsTest {
++    @Test
++    fun `GIVEN a wide window with top toolbar WHEN placing popup THEN it anchors top-end under toolbar`() {
++        val placement =
++            extensionPopupPlacement(
++                isWideWindow = true,
++                isToolbarAtBottom = false,
++                tabStripHeight = 80,
++                isTabStripAtBottom = false,
++                toolbarHeight = 112,
++                windowWidth = 2000,
++                windowHeight = 1600,
++                density = 2f,
++            )
++
++        assertEquals(Gravity.TOP or Gravity.END, placement.gravity)
++        assertEquals(24, placement.x)
++        assertEquals(200, placement.y)
++        assertEquals(800, placement.width)
++        assertEquals(1120, placement.height)
++    }
++
++    @Test
++    fun `GIVEN a narrow phone window WHEN placing popup THEN it centers horizontally and caps height`() {
++        val placement =
++            extensionPopupPlacement(
++                isWideWindow = false,
++                isToolbarAtBottom = true,
++                tabStripHeight = 0,
++                isTabStripAtBottom = false,
++                toolbarHeight = 112,
++                windowWidth = 820,
++                windowHeight = 1400,
++                density = 2f,
++            )
++
++        assertEquals(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, placement.gravity)
++        assertEquals(0, placement.x)
++        assertEquals(760, placement.width)
++        assertEquals(1040, placement.height)
++    }
++
++    @Test
++    fun `shouldOpenPopupLinkInTab opens web links in tabs while keeping extension urls inside`() {
++        assertTrue(shouldOpenPopupLinkInTab("https://vault.bitwarden.com/"))
++        assertTrue(shouldOpenPopupLinkInTab("HTTP://example.com"))
++        assertFalse(shouldOpenPopupLinkInTab("moz-extension://1234-5678/popup/index.html"))
++        assertFalse(shouldOpenPopupLinkInTab("about:blank"))
++        assertFalse(shouldOpenPopupLinkInTab("   "))
++    }
++
++    @Test
++    fun `formatExtensionActionLabel appends badge text when present`() {
++        assertEquals("Bitwarden (3)", formatExtensionActionLabel("Bitwarden", "3"))
++        assertEquals("Bitwarden", formatExtensionActionLabel("Bitwarden", null))
++        assertEquals("Bitwarden", formatExtensionActionLabel("Bitwarden", "   "))
++    }
++
++    @Test
++    fun `togglePinnedExtension toggles and caps pinned list`() {
++        var pinned = togglePinnedExtension(emptyList(), "a")
++        assertEquals(listOf("a"), pinned)
++        pinned = togglePinnedExtension(pinned, "b")
++        pinned = togglePinnedExtension(pinned, "c")
++        pinned = togglePinnedExtension(pinned, "d")
++        pinned = togglePinnedExtension(pinned, "e")
++        assertEquals(listOf("b", "c", "d", "e"), pinned)
++
++        pinned = togglePinnedExtension(pinned, "c")
++        assertEquals(listOf("b", "d", "e"), pinned)
++    }
++
++    @Test
++    fun `toolbar commands round trip cleanly through encoding and decoding`() {
++        val commands =
++            listOf(
++                ExtensionToolbarCommand.OpenExtension("bitwarden@example.org", isPageAction = false),
++                ExtensionToolbarCommand.OpenExtension("{uuid-123}", isPageAction = true),
++                ExtensionToolbarCommand.ReopenPopup("bitwarden@example.org"),
++                ExtensionToolbarCommand.ClosePopup("bitwarden@example.org"),
++                ExtensionToolbarCommand.TogglePin("bitwarden@example.org"),
++                ExtensionToolbarCommand.ManageExtensions,
++            )
++
++        for (cmd in commands) {
++            assertEquals(cmd, parseToolbarCommand(encodeToolbarCommand(cmd)))
++        }
++        assertNull(parseToolbarCommand("unrelated_event"))
++    }
++
++    @Test
++    fun `GIVEN extension popups patch is applied THEN ExtensionPopupsFeature is registered`() {
++        assertTrue(ExtensionPopupsFeature in PatchFeatureHooks.all)
++    }
++}

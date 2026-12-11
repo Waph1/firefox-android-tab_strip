@@ -7,9 +7,10 @@ riferimento durante lo sviluppo; man mano che le funzioni vengono completate, la
 Base di partenza: Firefox per Android 162 (`UPSTREAM_BASE`). Le note su "cosa c'è già upstream" si riferiscono alla
 versione con cui ciascuna funzione è stata progettata (Firefox 158, salvo diversa indicazione).
 
-**"Schermo grande"** vuol dire, in tutto il documento, la stessa regola con cui compare la tab strip: schermo da
-tablet (lato corto ≥ 600dp) e finestra larga almeno 412dp. Sul Fold: telefono aperto. Tutto ciò che vale "solo a
-schermo grande" compare e sparisce **al volo** aprendo e chiudendo il telefono, come la tab strip.
+**"Finestra grande"** vuol dire, in tutto il documento, la stessa regola con cui compare la tab strip: dimensioni
+effettive della finestra con larghezza > 600dp e altezza > 480dp (indipendentemente dal dispositivo fisico). Sul Fold:
+telefono aperto; in split-screen o su Samsung DeX segue in tempo reale la dimensione della singola finestra. Tutto ciò
+che vale "solo a schermo grande" compare e sparisce **al volo** ridimensionando la finestra o piegando/aprendo il telefono.
 
 ## Stato
 
@@ -26,12 +27,12 @@ schermo grande" compare e sparisce **al volo** aprendo e chiudendo il telefono, 
 | 8  | Gruppi di schede nella tab strip                  | `0080-tab-groups`            | facoltativa | fatto        |
 | 9  | Segnalazioni dei crash su GitHub                  | `0090-crash-reports`         | facoltativa | fatto        |
 | 10 | Indirizzi senza «www.»                            | `0100-www-fallback`          | facoltativa | fatto        |
+| 11 | Popup delle estensioni nella barra                | `0110-extension-popups`      | facoltativa | fatto        |
+| 12 | Finestre multiple indipendenti (**Ctrl+N**)       | `0120-multi-window`          | facoltativa | fatto        |
 
 L'ordine della tabella è l'ordine di lavoro: prima l'infrastruttura, poi dal più semplice e utile al più complesso e
 fragile. I nomi dei file sono indicativi.
 
-Scartato: **Ctrl+N** (nuova finestra). Firefox per Android ha una sola finestra (`launchMode="singleTask"`) e un
-solo elenco di schede con una sola scheda selezionata; più finestre vorrebbero dire riscrivere mezza app.
 Rimandato: **schede fissate**.
 
 ---
