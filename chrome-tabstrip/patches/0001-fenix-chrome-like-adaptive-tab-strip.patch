@@ -1,5 +1,5 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index 7da500bd..d79cd357 100644
+index 7da500bd..d83b928a 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 @@ -29,6 +29,7 @@ import android.view.WindowManager.LayoutParams.FLAG_SECURE
@@ -54,27 +54,28 @@ index 7da500bd..d79cd357 100644
      @CallSuper
      override fun onResume() {
          super.onResume()
-+        if (this !is ExternalAppBrowserActivity) {
++        if (this !is ExternalAppBrowserActivity && !isInBrowserFullScreen()) {
 +            AdaptiveTabStrip.onWindowChanged(this)
 +        }
  
          // Diagnostic breadcrumb for "Display already aquired" crash:
          // https://github.com/mozilla-mobile/android-components/issues/7960
-@@ -1051,6 +1067,13 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1051,6 +1067,14 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      final override fun onConfigurationChanged(newConfig: Configuration) {
 +        // Update the tab strip visibility (e.g. a foldable was folded / unfolded or window resized)
 +        // before the fragments are notified, so they lay themselves out with the new toolbar height.
++        val isInFullScreen = isInBrowserFullScreen()
 +        val wasTabStripShown = components.settings.isTabStripEnabled
-+        if (this !is ExternalAppBrowserActivity) {
++        if (this !is ExternalAppBrowserActivity && !isInFullScreen) {
 +            AdaptiveTabStrip.onWindowChanged(this, newConfig)
 +        }
 +
          super.onConfigurationChanged(newConfig)
  
          // Diagnostic breadcrumb for "Display already aquired" crash:
-@@ -1060,6 +1083,37 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1060,8 +1084,45 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          components.appStore.dispatch(
              AppAction.OrientationChange(orientation = OrientationMode.fromInteger(newConfig.orientation))
          )
@@ -85,6 +86,7 @@ index 7da500bd..d79cd357 100644
 +        val settings = components.settings
 +        if (
 +            this !is ExternalAppBrowserActivity &&
++                !isInFullScreen &&
 +                settings.isTabStripEnabled != wasTabStripShown &&
 +                (settings.shouldUseBottomToolbar || settings.shouldUseBottomTabStrip)
 +        ) {
@@ -94,9 +96,10 @@ index 7da500bd..d79cd357 100644
 +
 +    @RequiresApi(Build.VERSION_CODES.O)
 +    final override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
++        val isInFullScreen = isInBrowserFullScreen()
 +        val wasTabStripShown = components.settings.isTabStripEnabled
-+        if (this !is ExternalAppBrowserActivity) {
-+            AdaptiveTabStrip.onWindowChanged(this, newConfig)
++        if (this !is ExternalAppBrowserActivity && !isInFullScreen) {
++            AdaptiveTabStrip.onWindowChanged(this, newConfig, isInMultiWindowMode)
 +        }
 +
 +        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
@@ -104,6 +107,7 @@ index 7da500bd..d79cd357 100644
 +        val settings = components.settings
 +        if (
 +            this !is ExternalAppBrowserActivity &&
++                !isInFullScreen &&
 +                settings.isTabStripEnabled != wasTabStripShown &&
 +                (settings.shouldUseBottomToolbar || settings.shouldUseBottomTabStrip)
 +        ) {
@@ -111,13 +115,18 @@ index 7da500bd..d79cd357 100644
 +        }
      }
  
++    private fun isInBrowserFullScreen(): Boolean =
++        components.core.store.state.selectedTab?.content?.fullScreen == true
++
      final override fun recreate() {
+         // Diagnostic breadcrumb for "Display already aquired" crash:
+         // https://github.com/mozilla-mobile/android-components/issues/7960
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
 new file mode 100644
-index 00000000..7d27508a
+index 00000000..e90e27bb
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddleware.kt
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,246 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -318,7 +327,8 @@ index 00000000..7d27508a
 +            .filter {
 +                it.content.desktopMode != desktopMode &&
 +                    it.id !in tabsWithOwnDesktopMode &&
-+                    !isTabInAnotherWindow(it.id)
++                    !isTabInAnotherWindow(it.id) &&
++                    !it.content.fullScreen
 +            }
 +            .forEach { tab ->
 +                store.dispatch(ContentAction.UpdateTabDesktopMode(tab.id, desktopMode))
@@ -344,12 +354,19 @@ index 00000000..7d27508a
 +            tabsToReload.remove(tabId)
 +            return
 +        }
++        val tab = store.state.findTab(tabId)
++        if (tab == null) {
++            tabsToReload.remove(tabId)
++            return
++        }
++        if (tab.content.fullScreen) {
++            return
++        }
 +        if (tabsToReload.remove(tabId) == null) {
 +            return
 +        }
 +
 +        // Without an engine session, the tab is loaded in the right version when it gets one.
-+        val tab = store.state.findTab(tabId) ?: return
 +        val engineSession = tab.engineState.engineSession ?: return
 +        val desktopMode = tab.content.desktopMode
 +        // Also replaces a mobile URL (e.g. m.example.com) when switching to the desktop version.
@@ -453,17 +470,19 @@ index 00000000..6b48260d
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
 new file mode 100644
-index 00000000..3f31dd1b
+index 00000000..35c33624
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStrip.kt
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,200 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package org.mozilla.fenix.browser.tabstrip
 +
++import android.app.Activity
 +import android.content.Context
++import android.content.ContextWrapper
 +import android.content.res.Configuration
 +import androidx.annotation.VisibleForTesting
 +import androidx.compose.runtime.getValue
@@ -480,8 +499,10 @@ index 00000000..3f31dd1b
 + * (Chrome-like tab strip and desktop sites by default).
 + *
 + * A window is considered large when it is both wider than [MIN_DESKTOP_WIDTH_DP] (`600dp`) and taller than
-+ * [MIN_DESKTOP_HEIGHT_DP] (`480dp`), matching Fenix's own toolbar breakpoints. Unlike a physical tablet check, this
-+ * reacts immediately to fold/unfold, split-screen, and freeform/DeX window resizing on any device.
++ * [MIN_DESKTOP_HEIGHT_DP] (`480dp`), matching Fenix's own toolbar breakpoints. When not in multi-window / DeX freeform
++ * mode (`isInMultiWindowMode == false`), [Configuration.smallestScreenWidthDp] must also be at least
++ * [MIN_DESKTOP_WIDTH_DP] so phones rotated to landscape (e.g. immersive fullscreen video) never flip to desktop mode;
++ * in multi-window mode Android tracks the current window bounds, so the `600 x 480` thresholds alone decide.
 + *
 + * `HomeActivity` calls [onWindowChanged] from `onCreate`, `onResume`, `onConfigurationChanged`, and
 + * `onMultiWindowModeChanged`. The value is backed by Compose snapshot state, so every composable reading it (directly
@@ -539,31 +560,50 @@ index 00000000..3f31dd1b
 +    fun isLargeWindow(
 +        screenWidthDp: Int,
 +        screenHeightDp: Int,
-+    ): Boolean = screenWidthDp > MIN_DESKTOP_WIDTH_DP && screenHeightDp > MIN_DESKTOP_HEIGHT_DP
++        smallestScreenWidthDp: Int = minOf(screenWidthDp, screenHeightDp),
++        isInMultiWindowMode: Boolean = false,
++    ): Boolean {
++        if (screenWidthDp <= MIN_DESKTOP_WIDTH_DP || screenHeightDp <= MIN_DESKTOP_HEIGHT_DP) {
++            return false
++        }
++        return isInMultiWindowMode || smallestScreenWidthDp >= MIN_DESKTOP_WIDTH_DP
++    }
 +
 +    /** Returns whether the window described by [configuration] uses the desktop layout and tab strip. */
 +    fun isLargeWindow(
 +        configuration: Configuration,
 +        context: Context? = null,
-+    ): Boolean =
-+        isLargeWindow(
-+            screenWidthDp = resolveWidthDp(configuration, context),
-+            screenHeightDp = resolveHeightDp(configuration, context),
++        isInMultiWindowMode: Boolean = context?.findActivity()?.isInMultiWindowMode == true,
++    ): Boolean {
++        val widthDp = resolveWidthDp(configuration, context)
++        val heightDp = resolveHeightDp(configuration, context)
++        return isLargeWindow(
++            screenWidthDp = widthDp,
++            screenHeightDp = heightDp,
++            smallestScreenWidthDp = resolveSmallestWidthDp(configuration, widthDp, heightDp),
++            isInMultiWindowMode = isInMultiWindowMode,
 +        )
++    }
 +
 +    /**
 +     * Updates the state from the window of [context] (the activity hosting the browser).
 +     *
 +     * @param context The [Context] of the activity hosting the tab strip.
 +     * @param configuration The current [Configuration] of that activity.
++     * @param isInMultiWindowMode Whether the hosting activity is currently in multi-window / freeform mode.
 +     */
 +    fun onWindowChanged(
 +        context: Context,
 +        configuration: Configuration = context.resources.configuration,
++        isInMultiWindowMode: Boolean = context.findActivity()?.isInMultiWindowMode == true,
 +    ) {
++        val widthDp = resolveWidthDp(configuration, context)
++        val heightDp = resolveHeightDp(configuration, context)
 +        update(
-+            screenWidthDp = resolveWidthDp(configuration, context),
-+            screenHeightDp = resolveHeightDp(configuration, context),
++            screenWidthDp = widthDp,
++            screenHeightDp = heightDp,
++            smallestScreenWidthDp = resolveSmallestWidthDp(configuration, widthDp, heightDp),
++            isInMultiWindowMode = isInMultiWindowMode,
 +        )
 +    }
 +
@@ -571,8 +611,16 @@ index 00000000..3f31dd1b
 +    internal fun update(
 +        screenWidthDp: Int,
 +        screenHeightDp: Int,
++        smallestScreenWidthDp: Int = minOf(screenWidthDp, screenHeightDp),
++        isInMultiWindowMode: Boolean = false,
 +    ) {
-+        val isAllowed = isLargeWindow(screenWidthDp, screenHeightDp)
++        val isAllowed =
++            isLargeWindow(
++                screenWidthDp = screenWidthDp,
++                screenHeightDp = screenHeightDp,
++                smallestScreenWidthDp = smallestScreenWidthDp,
++                isInMultiWindowMode = isInMultiWindowMode,
++            )
 +        if (tabStripAllowedState != isAllowed) {
 +            tabStripAllowedState = isAllowed
 +        }
@@ -603,6 +651,27 @@ index 00000000..3f31dd1b
 +        if (heightDp != Configuration.SCREEN_HEIGHT_DP_UNDEFINED && heightDp > 0) return heightDp
 +        val metrics = context?.resources?.displayMetrics ?: return 0
 +        return (metrics.heightPixels / metrics.density).toInt()
++    }
++
++    private fun resolveSmallestWidthDp(
++        configuration: Configuration,
++        widthDp: Int,
++        heightDp: Int,
++    ): Int {
++        val smallestWidthDp = configuration.smallestScreenWidthDp
++        if (smallestWidthDp != Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED && smallestWidthDp > 0) {
++            return smallestWidthDp
++        }
++        return minOf(widthDp, heightDp)
++    }
++
++    private fun Context.findActivity(): Activity? {
++        var current: Context? = this
++        while (current != null) {
++            if (current is Activity) return current
++            current = (current as? ContextWrapper)?.baseContext
++        }
++        return null
 +    }
 +}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/tabstrip/ChromeStyleTabStrip.kt
@@ -2291,10 +2360,10 @@ index 00000000..fef279ff
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
 new file mode 100644
-index 00000000..c6030b76
+index 00000000..1f93a1a2
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/desktopmode/AdaptiveDesktopModeMiddlewareTest.kt
-@@ -0,0 +1,465 @@
+@@ -0,0 +1,490 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2733,6 +2802,31 @@ index 00000000..c6030b76
 +            verify(exactly = 0) { secondarySession.toggleDesktopMode(any(), any()) }
 +        }
 +
++    @Test
++    fun `GIVEN a tab in HTML5 fullscreen WHEN the window becomes large THEN it is not switched or reloaded`() =
++        runTest(testDispatcher) {
++            val fullScreenSession: EngineSession = mockk(relaxed = true)
++            val otherSession: EngineSession = mockk(relaxed = true)
++            val fullScreenTab =
++                createTab("https://m.youtube.com/watch?v=123", id = "yt", desktopMode = false, engineSession = fullScreenSession)
++                    .let { it.copy(content = it.content.copy(fullScreen = true)) }
++            val otherTab = createTab("https://example.com", id = "other", desktopMode = false, engineSession = otherSession)
++            val store =
++                createStore(
++                    isInitialWindowLarge = false,
++                    tabs = listOf(fullScreenTab, otherTab),
++                    selectedTabId = "yt",
++                )
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            isLargeWindow.value = true
++            testDispatcher.scheduler.advanceUntilIdle()
++
++            assertFalse(store.desktopModeOf("yt"))
++            verify(exactly = 0) { fullScreenSession.toggleDesktopMode(any(), any()) }
++            assertTrue(store.desktopModeOf("other"))
++        }
++
 +    private fun createStore(
 +        isInitialWindowLarge: Boolean = false,
 +        tabs: List<TabSessionState> = emptyList(),
@@ -2845,10 +2939,10 @@ index 00000000..eb979e22
 +}
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
 new file mode 100644
-index 00000000..4e4169fb
+index 00000000..88c7a9c3
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/tabstrip/AdaptiveTabStripTest.kt
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,148 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2887,7 +2981,18 @@ index 00000000..4e4169fb
 +            AdaptiveTabStrip.windowLayout.value,
 +        )
 +
-+        AdaptiveTabStrip.update(screenWidthDp = 601, screenHeightDp = 481)
++        // 8-inch tablet in landscape where height <= 600dp but smallestScreenWidthDp >= 600.
++        AdaptiveTabStrip.update(
++            screenWidthDp = 960,
++            screenHeightDp = 528,
++            smallestScreenWidthDp = 600,
++            isInMultiWindowMode = false,
++        )
++        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(true, AdaptiveTabStrip.isLargeWindow.value)
++
++        // Minimum desktop boundary in multi-window / DeX freeform (> 600 x > 480).
++        AdaptiveTabStrip.update(screenWidthDp = 601, screenHeightDp = 481, isInMultiWindowMode = true)
 +        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
 +        assertEquals(true, AdaptiveTabStrip.isLargeWindow.value)
 +    }
@@ -2916,6 +3021,45 @@ index 00000000..4e4169fb
 +        AdaptiveTabStrip.update(screenWidthDp = 1000, screenHeightDp = 480)
 +        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
 +        AdaptiveTabStrip.update(screenWidthDp = 750, screenHeightDp = 420)
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++    }
++
++    @Test
++    fun `GIVEN a phone rotated to landscape or fullscreen video WHEN updated THEN the tab strip is not allowed`() {
++        // High-DPI / small-zoom phone in landscape or immersive fullscreen video:
++        // exceeds 600x480 due to hidden system bars, but smallestScreenWidthDp < 600 outside multi-window.
++        AdaptiveTabStrip.update(
++            screenWidthDp = 960,
++            screenHeightDp = 520,
++            smallestScreenWidthDp = 520,
++            isInMultiWindowMode = false,
++        )
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(false, AdaptiveTabStrip.isLargeWindow.value)
++
++        // Boundary 601x481 outside multi-window stays in mobile mode.
++        AdaptiveTabStrip.update(
++            screenWidthDp = 601,
++            screenHeightDp = 481,
++            isInMultiWindowMode = false,
++        )
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(false, AdaptiveTabStrip.isLargeWindow.value)
++
++        // The same 960x520 size as a Samsung DeX / freeform window is treated as desktop.
++        AdaptiveTabStrip.update(
++            screenWidthDp = 960,
++            screenHeightDp = 520,
++            smallestScreenWidthDp = 520,
++            isInMultiWindowMode = true,
++        )
++        assertTrue(AdaptiveTabStrip.isTabStripAllowed)
++        assertEquals(true, AdaptiveTabStrip.isLargeWindow.value)
++
++        // Resizing a DeX / multi-window pane below 600 wide or 480 tall drops back to mobile.
++        AdaptiveTabStrip.update(screenWidthDp = 500, screenHeightDp = 700, isInMultiWindowMode = true)
++        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
++        AdaptiveTabStrip.update(screenWidthDp = 960, screenHeightDp = 450, isInMultiWindowMode = true)
 +        assertFalse(AdaptiveTabStrip.isTabStripAllowed)
 +    }
 +

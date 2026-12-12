@@ -920,10 +920,10 @@ index 00000000..4eefb514
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
 new file mode 100644
-index 00000000..dda09aea
+index 00000000..4262f418
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
-@@ -0,0 +1,1954 @@
+@@ -0,0 +1,1972 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1091,10 +1091,14 @@ index 00000000..dda09aea
 +    private val engineView: EngineView = components.core.engine.createView(activity)
 +    private var renderedSession: EngineSession? = null
 +
-+    private val windowSizeDp = MutableStateFlow(resolveWindowSizeDp(activity.resources.configuration))
 +    private val isLargeWindowFlow =
-+        windowSizeDp.map { (widthDp, heightDp) -> AdaptiveTabStrip.isLargeWindow(widthDp, heightDp) }
-+            .distinctUntilChanged()
++        MutableStateFlow(
++            AdaptiveTabStrip.isLargeWindow(
++                configuration = activity.resources.configuration,
++                context = activity,
++                isInMultiWindowMode = activity.isInMultiWindowMode,
++            ),
++        )
 +    private val isFullScreenFlow = MutableStateFlow(false)
 +    private val addressBarFocusCounter = MutableStateFlow(0)
 +    private val showFindInPageFlow = MutableStateFlow(false)
@@ -1188,14 +1192,26 @@ index 00000000..dda09aea
 +    }
 +
 +    override fun onConfigurationChanged(newConfig: Configuration) {
-+        windowSizeDp.value = resolveWindowSizeDp(newConfig)
++        if (isFullScreenFlow.value) return
++        isLargeWindowFlow.value =
++            AdaptiveTabStrip.isLargeWindow(
++                configuration = newConfig,
++                context = activity,
++                isInMultiWindowMode = activity.isInMultiWindowMode,
++            )
 +    }
 +
 +    override fun onMultiWindowModeChanged(
 +        isInMultiWindowMode: Boolean,
 +        newConfig: Configuration,
 +    ) {
-+        windowSizeDp.value = resolveWindowSizeDp(newConfig)
++        if (isFullScreenFlow.value) return
++        isLargeWindowFlow.value =
++            AdaptiveTabStrip.isLargeWindow(
++                configuration = newConfig,
++                context = activity,
++                isInMultiWindowMode = isInMultiWindowMode,
++            )
 +    }
 +
 +    override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -1626,13 +1642,24 @@ index 00000000..dda09aea
 +                sessionUseCases,
 +                tabId,
 +                {},
-+                { fullScreen -> isFullScreenFlow.value = fullScreen },
++                { fullScreen ->
++                    isFullScreenFlow.value = fullScreen
++                    if (!fullScreen) {
++                        isLargeWindowFlow.value =
++                            AdaptiveTabStrip.isLargeWindow(
++                                configuration = activity.resources.configuration,
++                                context = activity,
++                                isInMultiWindowMode = activity.isInMultiWindowMode,
++                            )
++                    }
++                },
 +            ).apply { start() }
 +    }
 +
 +    private fun observeDesktopModeOnResize() {
 +        activity.lifecycleScope.launch {
 +            isLargeWindowFlow.collect { isLarge ->
++                if (isFullScreenFlow.value) return@collect
 +                if (appliedDesktopModeWindowSize == isLarge) return@collect
 +                val wasInitialized = appliedDesktopModeWindowSize != null
 +                appliedDesktopModeWindowSize = isLarge
@@ -1642,6 +1669,7 @@ index 00000000..dda09aea
 +                val activeId = currentWindowState()?.selectedTabId
 +                for (id in ownedIds) {
 +                    val tab = store.state.findTab(id) ?: continue
++                    if (tab.content.fullScreen) continue
 +                    if (tab.content.desktopMode != desktopEnabled) {
 +                        store.dispatch(ContentAction.UpdateTabDesktopMode(id, desktopEnabled))
 +                        tab.engineState.engineSession?.toggleDesktopMode(
@@ -1702,16 +1730,6 @@ index 00000000..dda09aea
 +                (index + 1).mod(visibleIds.size)
 +            }
 +        selectTabInWindow(visibleIds[nextIndex])
-+    }
-+
-+    private fun resolveWindowSizeDp(config: Configuration): Pair<Int, Int> {
-+        val widthDp =
-+            config.screenWidthDp.takeIf { it != Configuration.SCREEN_WIDTH_DP_UNDEFINED && it > 0 }
-+                ?: (activity.resources.displayMetrics.widthPixels / activity.resources.displayMetrics.density).toInt()
-+        val heightDp =
-+            config.screenHeightDp.takeIf { it != Configuration.SCREEN_HEIGHT_DP_UNDEFINED && it > 0 }
-+                ?: (activity.resources.displayMetrics.heightPixels / activity.resources.displayMetrics.density).toInt()
-+        return widthDp to heightDp
 +    }
 +}
 +
