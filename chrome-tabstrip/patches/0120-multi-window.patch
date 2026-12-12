@@ -1,9 +1,9 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
 new file mode 100644
-index 00000000..5f2c2706
+index 00000000..a68d7dd1
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,292 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -32,19 +32,32 @@ index 00000000..5f2c2706
 + * @param primaryTaskId Task ID of that live primary window, if known.
 + * @param currentTaskId Task ID of the incoming `HomeActivity` launch.
 + * @param isRecreating Whether Android is recreating the activity from saved instance state (e.g. rotation / fold).
++ * @param forceNewWindow Whether the launch explicitly requested opening a new independent window (e.g. launcher shortcut).
++ * @param isNavigationToPrimary Whether the intent targets primary-window UI (e.g. Settings/Bookmarks/History/Downloads).
 + */
 +internal fun shouldRedirectHomeLaunch(
 +    hasLivePrimary: Boolean,
 +    primaryTaskId: Int?,
 +    currentTaskId: Int,
 +    isRecreating: Boolean,
-+): HomeLaunchAction =
-+    when {
-+        !hasLivePrimary -> HomeLaunchAction.KEEP_PRIMARY
-+        isRecreating && (primaryTaskId == null || primaryTaskId == currentTaskId) -> HomeLaunchAction.KEEP_PRIMARY
-+        primaryTaskId == currentTaskId -> HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK
-+        else -> HomeLaunchAction.OPEN_SECONDARY_WINDOW
++    forceNewWindow: Boolean = false,
++    isNavigationToPrimary: Boolean = false,
++): HomeLaunchAction {
++    if (isRecreating || !hasLivePrimary) {
++        return HomeLaunchAction.KEEP_PRIMARY
 +    }
++    if (isNavigationToPrimary) {
++        return HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK
++    }
++    if (forceNewWindow) {
++        return HomeLaunchAction.OPEN_SECONDARY_WINDOW
++    }
++    return if (primaryTaskId != null && currentTaskId == primaryTaskId) {
++        HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK
++    } else {
++        HomeLaunchAction.OPEN_SECONDARY_WINDOW
++    }
++}
 +
 +/**
 + * State of a secondary browser window.
@@ -247,12 +260,48 @@ index 00000000..5f2c2706
 +        searchUrlBuilder(trimmed)
 +    }
 +}
++
++/** Match counter state reported by an active `EngineSession` find-in-page search. */
++internal data class FindInPageState(
++    val activeMatchOrdinal: Int = 0,
++    val numberOfMatches: Int = 0,
++)
++
++/** Formats `"current/total"` (or `"0/0"`) for secondary-window find-in-page results. */
++internal fun formatFindResultCount(
++    activeMatchOrdinal: Int,
++    numberOfMatches: Int,
++): String =
++    if (numberOfMatches <= 0) {
++        "0/0"
++    } else {
++        "${(activeMatchOrdinal + 1).coerceIn(1, numberOfMatches)}/$numberOfMatches"
++    }
++
++/** Returns whether `[keyCode]` + `[metaState]` represents `Ctrl+F` (find in page). */
++internal fun isFindInPageShortcut(
++    keyCode: Int,
++    metaState: Int,
++): Boolean {
++    if (keyCode != KeyEvent.KEYCODE_F) return false
++    val ctrl = (metaState and KeyEvent.META_CTRL_ON) != 0
++    val shift = (metaState and KeyEvent.META_SHIFT_ON) != 0
++    val alt = (metaState and KeyEvent.META_ALT_ON) != 0
++    val meta = (metaState and KeyEvent.META_META_ON) != 0
++    return ctrl && !shift && !alt && !meta
++}
++
++/** Returns whether `[url]` points to an HTTP/HTTPS web page eligible for bookmarking. */
++internal fun isBookmarkableUrl(url: String?): Boolean {
++    val normalized = url?.trim()?.lowercase() ?: return false
++    return normalized.startsWith("http://") || normalized.startsWith("https://")
++}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
 new file mode 100644
-index 00000000..20ae831f
+index 00000000..4eefb514
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
-@@ -0,0 +1,516 @@
+@@ -0,0 +1,616 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -273,6 +322,10 @@ index 00000000..20ae831f
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.res.painterResource
 +import androidx.compose.ui.res.stringResource
++import androidx.core.content.pm.ShortcutInfoCompat
++import androidx.core.content.pm.ShortcutManagerCompat
++import androidx.core.graphics.drawable.IconCompat
++import androidx.navigation.findNavController
 +import java.lang.ref.WeakReference
 +import java.util.WeakHashMap
 +import java.util.concurrent.atomic.AtomicBoolean
@@ -280,6 +333,7 @@ index 00000000..20ae831f
 +import kotlinx.coroutines.flow.StateFlow
 +import kotlinx.coroutines.flow.asStateFlow
 +import kotlinx.coroutines.launch
++import mozilla.appservices.places.BookmarkRoot
 +import mozilla.components.browser.state.action.TabListAction
 +import mozilla.components.browser.state.selector.findTab
 +import mozilla.components.compose.base.menu.MenuItem
@@ -287,6 +341,7 @@ index 00000000..20ae831f
 +import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
 +import mozilla.components.ui.icons.R as iconsR
 +import org.mozilla.fenix.HomeActivity
++import org.mozilla.fenix.NavGraphDirections
 +import org.mozilla.fenix.R
 +import org.mozilla.fenix.components.menu.MenuAccessPoint
 +import org.mozilla.fenix.components.menu.compose.MenuGroup
@@ -297,6 +352,14 @@ index 00000000..20ae831f
 +internal const val EXTRA_INITIAL_URL = "org.mozilla.fenix.patchfeatures.EXTRA_INITIAL_URL"
 +internal const val EXTRA_INITIAL_PRIVATE = "org.mozilla.fenix.patchfeatures.EXTRA_INITIAL_PRIVATE"
 +internal const val EXTRA_WINDOW_ID = "org.mozilla.fenix.patchfeatures.EXTRA_WINDOW_ID"
++internal const val ACTION_OPEN_NEW_WINDOW = "org.mozilla.fenix.patchfeatures.OPEN_NEW_WINDOW"
++internal const val EXTRA_OPEN_HOME_DESTINATION = "org.mozilla.fenix.patchfeatures.EXTRA_OPEN_HOME_DESTINATION"
++internal const val HOME_DEST_SETTINGS = "settings"
++internal const val HOME_DEST_BOOKMARKS = "bookmarks"
++internal const val HOME_DEST_HISTORY = "history"
++internal const val HOME_DEST_DOWNLOADS = "downloads"
++internal const val HOME_DEST_ADDONS = "addons"
++private const val SHORTCUT_ID_NEW_WINDOW = "patch_open_new_window"
 +
 +/**
 + * Optional feature "multiple independent windows" (`0120-multi-window.patch`):
@@ -330,6 +393,19 @@ index 00000000..20ae831f
 +            }
 +        }
 +        ensureGuardianStarted(activity.applicationContext)
++        publishNewWindowShortcut(activity.applicationContext)
++        activity.intent?.let { handlePendingHomeDestination(activity, it) }
++    }
++
++    override fun onHomeIntent(
++        activity: HomeActivity,
++        intent: Intent,
++    ): Boolean {
++        if (intent.action == ACTION_OPEN_NEW_WINDOW) {
++            openNewWindow(activity)
++            return true
++        }
++        return handlePendingHomeDestination(activity, intent)
 +    }
 +
 +    override fun onActivityDestroyed(activity: HomeActivity) {
@@ -366,6 +442,8 @@ index 00000000..20ae831f
 +        activity: HomeActivity,
 +        savedInstanceState: Bundle?,
 +    ): Boolean {
++        val forceNewWindow = activity.intent?.action == ACTION_OPEN_NEW_WINDOW
++        val isNavigationToPrimary = activity.intent?.hasExtra(EXTRA_OPEN_HOME_DESTINATION) == true
 +        val action =
 +            synchronized(lock) {
 +                val primary = primaryActivityRef?.get()
@@ -376,6 +454,8 @@ index 00000000..20ae831f
 +                        primaryTaskId = primaryTaskId,
 +                        currentTaskId = activity.taskId,
 +                        isRecreating = savedInstanceState != null,
++                        forceNewWindow = forceNewWindow,
++                        isNavigationToPrimary = isNavigationToPrimary,
 +                    )
 +                if (resolved != HomeLaunchAction.KEEP_PRIMARY) {
 +                    pendingRedirectActions[activity] = resolved
@@ -405,16 +485,25 @@ index 00000000..20ae831f
 +                activity.startActivity(forwardIntent)
 +            }
 +            HomeLaunchAction.OPEN_SECONDARY_WINDOW -> {
++                val fromNewWindowShortcut = activity.intent?.action == ACTION_OPEN_NEW_WINDOW
++                val sameTaskAsPrimary = synchronized(lock) { activity.taskId == primaryTaskId }
 +                val launchUrl =
 +                    if (activity.intent?.action == Intent.ACTION_VIEW) {
 +                        activity.intent.dataString
 +                    } else {
 +                        null
 +                    }
-+                // Launch without FLAG_ACTIVITY_NEW_TASK so Android places it right inside this task & target display
-+                // (e.g. phone screen while DeX stays open, or the second split-screen pane).
++                // Keep caller's task/display for external launches (e.g. phone while DeX is running),
++                // while spawning a dedicated task for the launcher "New window" shortcut.
 +                val secondaryIntent =
 +                    Intent(activity, SecondaryBrowserActivity::class.java).apply {
++                        if (fromNewWindowShortcut || sameTaskAsPrimary) {
++                            addFlags(
++                                Intent.FLAG_ACTIVITY_NEW_TASK or
++                                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
++                                    Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
++                            )
++                        }
 +                        if (!launchUrl.isNullOrBlank()) {
 +                            putExtra(EXTRA_INITIAL_URL, launchUrl)
 +                        }
@@ -423,6 +512,66 @@ index 00000000..20ae831f
 +            }
 +        }
 +        return true
++    }
++
++    internal fun openMainWindowDestination(
++        context: Context,
++        destination: String,
++    ) {
++        val intent =
++            Intent(context, HomeActivity::class.java).apply {
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
++                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
++                )
++                putExtra(EXTRA_OPEN_HOME_DESTINATION, destination)
++            }
++        context.startActivity(intent)
++    }
++
++    private fun handlePendingHomeDestination(
++        activity: HomeActivity,
++        intent: Intent,
++    ): Boolean {
++        val destination = intent.getStringExtra(EXTRA_OPEN_HOME_DESTINATION) ?: return false
++        intent.removeExtra(EXTRA_OPEN_HOME_DESTINATION)
++        val direction =
++            when (destination) {
++                HOME_DEST_SETTINGS -> NavGraphDirections.actionGlobalSettingsFragment()
++                HOME_DEST_BOOKMARKS -> NavGraphDirections.actionGlobalBookmarkFragment(BookmarkRoot.Mobile.id)
++                HOME_DEST_HISTORY -> NavGraphDirections.actionGlobalHistoryFragment()
++                HOME_DEST_DOWNLOADS -> NavGraphDirections.actionGlobalDownloadsFragment()
++                HOME_DEST_ADDONS -> NavGraphDirections.actionGlobalAddonsManagementFragment()
++                else -> return false
++            }
++        activity.window.decorView.post {
++            if (!activity.isFinishing && !activity.isDestroyed) {
++                runCatching { activity.findNavController(R.id.container).navigate(direction) }
++            }
++        }
++        return true
++    }
++
++    private fun publishNewWindowShortcut(appContext: Context) {
++        val shortcutIntent =
++            Intent(ACTION_OPEN_NEW_WINDOW).apply {
++                setClass(appContext, HomeActivity::class.java)
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
++                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
++                )
++            }
++        val shortcut =
++            ShortcutInfoCompat.Builder(appContext, SHORTCUT_ID_NEW_WINDOW)
++                .setShortLabel(appContext.getString(R.string.multi_window_new_window))
++                .setLongLabel(appContext.getString(R.string.multi_window_new_window))
++                .setIcon(IconCompat.createWithResource(appContext, R.drawable.ic_static_shortcut_tab))
++                .setIntent(shortcutIntent)
++                .build()
++        runCatching { ShortcutManagerCompat.pushDynamicShortcut(appContext, shortcut) }
 +    }
 +
 +    override fun createSecondaryWindow(
@@ -771,10 +920,10 @@ index 00000000..20ae831f
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
 new file mode 100644
-index 00000000..618c2809
+index 00000000..dda09aea
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
-@@ -0,0 +1,1438 @@
+@@ -0,0 +1,1954 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -825,6 +974,8 @@ index 00000000..618c2809
 +import androidx.compose.material3.LocalContentColor
 +import androidx.compose.material3.MaterialTheme
 +import androidx.compose.material3.ModalBottomSheet
++import androidx.compose.material3.SnackbarHost
++import androidx.compose.material3.SnackbarHostState
 +import androidx.compose.material3.Surface
 +import androidx.compose.material3.Text
 +import androidx.compose.material3.TextButton
@@ -859,12 +1010,14 @@ index 00000000..618c2809
 +import androidx.core.graphics.drawable.toBitmap
 +import androidx.lifecycle.lifecycleScope
 +import java.util.UUID
++import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.flow.MutableStateFlow
 +import kotlinx.coroutines.flow.collectLatest
 +import kotlinx.coroutines.flow.combine
 +import kotlinx.coroutines.flow.distinctUntilChanged
 +import kotlinx.coroutines.flow.map
 +import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
 +import mozilla.components.browser.state.action.ContentAction
 +import mozilla.components.browser.state.action.EngineAction
 +import mozilla.components.browser.state.selector.findTab
@@ -882,10 +1035,13 @@ index 00000000..618c2809
 +import mozilla.components.concept.engine.EngineView
 +import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
 +import mozilla.components.concept.engine.window.WindowRequest
++import mozilla.components.feature.downloads.DownloadsFeature
++import mozilla.components.feature.downloads.manager.FetchDownloadManager
 +import mozilla.components.feature.prompts.PromptFeature
 +import mozilla.components.feature.search.ext.buildSearchUrl
 +import mozilla.components.feature.session.FullScreenFeature
 +import mozilla.components.support.ktx.android.content.share
++import mozilla.components.support.utils.DefaultDownloadFileUtils
 +import mozilla.components.support.webextensions.WebExtensionPopupObserver
 +import mozilla.components.ui.icons.R as iconsR
 +import org.mozilla.fenix.R
@@ -898,12 +1054,16 @@ index 00000000..618c2809
 +import org.mozilla.fenix.browser.tabstrip.TabStripModeToggle
 +import org.mozilla.fenix.browser.tabstrip.TabStripState
 +import org.mozilla.fenix.browser.tabstrip.TabStripTabMenuActions
++import org.mozilla.fenix.components.appstate.AppAction
 +import org.mozilla.fenix.components.menu.MenuAccessPoint
 +import org.mozilla.fenix.compose.Favicon
++import org.mozilla.fenix.downloads.DownloadService
 +import org.mozilla.fenix.ext.components
++import org.mozilla.fenix.settings.downloads.DownloadLocationManager
 +import org.mozilla.fenix.theme.FirefoxTheme
 +
 +private const val REQUEST_CODE_PROMPT_PERMISSIONS = 2101
++private const val REQUEST_CODE_DOWNLOAD_PERMISSIONS = 2102
 +private const val ACTION_ICON_SIZE_DP = 24
 +
 +/**
@@ -937,11 +1097,28 @@ index 00000000..618c2809
 +            .distinctUntilChanged()
 +    private val isFullScreenFlow = MutableStateFlow(false)
 +    private val addressBarFocusCounter = MutableStateFlow(0)
++    private val showFindInPageFlow = MutableStateFlow(false)
++    private val findQueryFlow = MutableStateFlow("")
++    private val findResultFlow = MutableStateFlow(FindInPageState())
++    private val isCurrentTabBookmarkedFlow = MutableStateFlow(false)
++    private val snackbarMessageFlow = MutableStateFlow<String?>(null)
 +
 +    private var activePromptFeature: PromptFeature? = null
++    private var activeDownloadsFeature: DownloadsFeature? = null
 +    private var activeFullScreenFeature: FullScreenFeature? = null
 +    private var boundFeatureTabId: String? = null
 +    private var appliedDesktopModeWindowSize: Boolean? = null
++
++    private val findSessionObserver =
++        object : EngineSession.Observer {
++            override fun onFindResult(
++                activeMatchOrdinal: Int,
++                numberOfMatches: Int,
++                isDoneCounting: Boolean,
++            ) {
++                findResultFlow.value = FindInPageState(activeMatchOrdinal, numberOfMatches)
++            }
++        }
 +
 +    private val extensionPopupObserver =
 +        WebExtensionPopupObserver(
@@ -956,6 +1133,10 @@ index 00000000..618c2809
 +    private val backCallback =
 +        object : OnBackPressedCallback(true) {
 +            override fun handleOnBackPressed() {
++                if (showFindInPageFlow.value) {
++                    closeFindInPage()
++                    return
++                }
 +                if (isFullScreenFlow.value) {
 +                    activeFullScreenFeature?.onBackPressed()
 +                    return
@@ -978,6 +1159,7 @@ index 00000000..618c2809
 +        extensionPopupObserver.start()
 +
 +        observeWindowState()
++        observeBookmarkStatus()
 +        observeDesktopModeOnResize()
 +        observeWindowRequests()
 +
@@ -987,9 +1169,13 @@ index 00000000..618c2809
 +                controller = this,
 +                engineView = engineView,
 +                isLargeWindowFlow = isLargeWindowFlow,
-+                windowSizeDpFlow = windowSizeDp,
 +                isFullScreenFlow = isFullScreenFlow,
 +                addressBarFocusCounterFlow = addressBarFocusCounter,
++                showFindInPageFlow = showFindInPageFlow,
++                findQueryFlow = findQueryFlow,
++                findResultFlow = findResultFlow,
++                isCurrentTabBookmarkedFlow = isCurrentTabBookmarkedFlow,
++                snackbarMessageFlow = snackbarMessageFlow,
 +            )
 +        }
 +    }
@@ -1018,9 +1204,21 @@ index 00000000..618c2809
 +
 +    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
 +        if (event.action != KeyEvent.ACTION_DOWN) return false
++        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && showFindInPageFlow.value) {
++            if (event.repeatCount == 0) {
++                closeFindInPage()
++            }
++            return true
++        }
 +        if (isNewWindowShortcut(event.keyCode, event.metaState)) {
 +            if (event.repeatCount == 0) {
 +                MultiWindowFeature.openNewWindow(activity)
++            }
++            return true
++        }
++        if (isFindInPageShortcut(event.keyCode, event.metaState)) {
++            if (event.repeatCount == 0) {
++                openFindInPage()
 +            }
 +            return true
 +        }
@@ -1073,11 +1271,12 @@ index 00000000..618c2809
 +        permissions: Array<out String>,
 +        grantResults: IntArray,
 +    ) {
-+        if (requestCode == REQUEST_CODE_PROMPT_PERMISSIONS) {
-+            activePromptFeature?.onPermissionsResult(
-+                Array(permissions.size) { permissions[it] },
-+                grantResults,
-+            )
++        val grantedPermissions = Array(permissions.size) { permissions[it] }
++        when (requestCode) {
++            REQUEST_CODE_PROMPT_PERMISSIONS ->
++                activePromptFeature?.onPermissionsResult(grantedPermissions, grantResults)
++            REQUEST_CODE_DOWNLOAD_PERMISSIONS ->
++                activeDownloadsFeature?.onPermissionsResult(grantedPermissions, grantResults)
 +        }
 +    }
 +
@@ -1085,9 +1284,12 @@ index 00000000..618c2809
 +        extensionPopupObserver.stop()
 +        activePromptFeature?.stop()
 +        activePromptFeature = null
++        activeDownloadsFeature?.stop()
++        activeDownloadsFeature = null
 +        activeFullScreenFeature?.stop()
 +        activeFullScreenFeature = null
 +        boundFeatureTabId = null
++        renderedSession?.unregister(findSessionObserver)
 +        renderedSession = null
 +        engineView.release()
 +        MultiWindowFeature.unregisterSecondaryWindow(
@@ -1218,6 +1420,71 @@ index 00000000..618c2809
 +        )
 +    }
 +
++    internal fun openFindInPage() {
++        showFindInPageFlow.value = true
++        val existingQuery = findQueryFlow.value
++        if (existingQuery.isNotEmpty()) {
++            renderedSession?.findAll(existingQuery)
++        }
++    }
++
++    internal fun updateFindQuery(query: String) {
++        findQueryFlow.value = query
++        val session = renderedSession
++        if (query.isEmpty()) {
++            findResultFlow.value = FindInPageState()
++            session?.clearFindMatches()
++        } else {
++            session?.findAll(query)
++        }
++    }
++
++    internal fun findNext(forward: Boolean) {
++        if (findQueryFlow.value.isNotEmpty()) {
++            renderedSession?.findNext(forward)
++        }
++    }
++
++    internal fun closeFindInPage() {
++        showFindInPageFlow.value = false
++        findQueryFlow.value = ""
++        findResultFlow.value = FindInPageState()
++        renderedSession?.clearFindMatches()
++    }
++
++    internal fun toggleBookmark() {
++        val tab = currentActiveTab() ?: return
++        val url = tab.content.url
++        if (!isBookmarkableUrl(url)) return
++        val title = tab.content.title.ifBlank { url }
++        activity.lifecycleScope.launch(Dispatchers.IO) {
++            val storage = components.core.bookmarksStorage
++            val existing = storage.getBookmarksWithUrl(url).getOrNull().orEmpty().filter { it.url == url }
++            if (existing.isNotEmpty()) {
++                var deleted = false
++                for (node in existing) {
++                    if (storage.deleteNode(node.guid).getOrNull() == true) {
++                        deleted = true
++                    }
++                }
++                if (deleted) {
++                    isCurrentTabBookmarkedFlow.value = false
++                    snackbarMessageFlow.value = activity.getString(R.string.multi_window_bookmark_removed)
++                }
++            } else {
++                val result = components.useCases.bookmarksUseCases.addBookmark(url = url, title = title)
++                if (result.guidToEdit != null) {
++                    isCurrentTabBookmarkedFlow.value = true
++                    snackbarMessageFlow.value = activity.getString(R.string.multi_window_bookmark_saved)
++                }
++            }
++        }
++    }
++
++    internal fun consumeSnackbarMessage() {
++        snackbarMessageFlow.value = null
++    }
++
 +    private fun observeWindowState() {
 +        activity.lifecycleScope.launch {
 +            combine(
@@ -1234,12 +1501,40 @@ index 00000000..618c2809
 +        }
 +    }
 +
++    private fun observeBookmarkStatus() {
++        activity.lifecycleScope.launch {
++            combine(
++                MultiWindowFeature.windowsFlow.map { it[windowId]?.selectedTabId },
++                store.stateFlow,
++            ) { selectedId, browserState ->
++                selectedId?.let(browserState::findTab)?.content?.url
++            }
++                .distinctUntilChanged()
++                .collectLatest { url ->
++                    if (url == null || !isBookmarkableUrl(url)) {
++                        isCurrentTabBookmarkedFlow.value = false
++                    } else {
++                        val bookmarked =
++                            withContext(Dispatchers.IO) {
++                                components.core.bookmarksStorage
++                                    .getBookmarksWithUrl(url)
++                                    .getOrNull()
++                                    ?.any { it.url == url } == true
++                            }
++                        isCurrentTabBookmarkedFlow.value = bookmarked
++                    }
++                }
++        }
++    }
++
 +    private fun renderActiveTab(tab: TabSessionState?) {
 +        if (tab == null) {
 +            if (renderedSession != null) {
++                renderedSession?.unregister(findSessionObserver)
 +                engineView.release()
 +                renderedSession = null
 +            }
++            closeFindInPage()
 +            rebindTabFeatures(null)
 +            return
 +        }
@@ -1257,7 +1552,12 @@ index 00000000..618c2809
 +        }
 +
 +        if (renderedSession !== session) {
++            renderedSession?.unregister(findSessionObserver)
++            if (showFindInPageFlow.value) {
++                closeFindInPage()
++            }
 +            engineView.render(session)
++            session.register(findSessionObserver)
 +            renderedSession = session
 +        }
 +        rebindTabFeatures(tab.id)
@@ -1267,6 +1567,8 @@ index 00000000..618c2809
 +        if (boundFeatureTabId == tabId) return
 +        activePromptFeature?.stop()
 +        activePromptFeature = null
++        activeDownloadsFeature?.stop()
++        activeDownloadsFeature = null
 +        activeFullScreenFeature?.stop()
 +        activeFullScreenFeature = null
 +        boundFeatureTabId = tabId
@@ -1286,6 +1588,35 @@ index 00000000..618c2809
 +                fileUploadsDirCleaner = components.core.fileUploadsDirCleaner,
 +                onNeedToRequestPermissions = { permissions ->
 +                    ActivityCompat.requestPermissions(activity, permissions, REQUEST_CODE_PROMPT_PERMISSIONS)
++                },
++            ).apply { start() }
++
++        activeDownloadsFeature =
++            DownloadsFeature(
++                applicationContext = activity.applicationContext,
++                store = store,
++                useCases = components.useCases.downloadUseCases,
++                fragmentManager = activity.supportFragmentManager,
++                tabId = tabId,
++                downloadFileUtils =
++                    DefaultDownloadFileUtils(
++                        context = activity.applicationContext,
++                        downloadLocation = {
++                            DownloadLocationManager(components.settings, activity.contentResolver).defaultLocation
++                        },
++                    ),
++                downloadManager =
++                    FetchDownloadManager(
++                        activity.applicationContext,
++                        store,
++                        DownloadService::class,
++                        notificationsDelegate = components.notificationsDelegate,
++                    ),
++                onDownloadStartedListener = { downloadId ->
++                    components.appStore.dispatch(AppAction.DownloadAction.DownloadInProgress(downloadId))
++                },
++                onNeedToRequestPermissions = { permissions ->
++                    ActivityCompat.requestPermissions(activity, permissions, REQUEST_CODE_DOWNLOAD_PERMISSIONS)
 +                },
 +            ).apply { start() }
 +
@@ -1391,16 +1722,32 @@ index 00000000..618c2809
 +    controller: SecondaryWindowController,
 +    engineView: EngineView,
 +    isLargeWindowFlow: kotlinx.coroutines.flow.Flow<Boolean>,
-+    windowSizeDpFlow: kotlinx.coroutines.flow.StateFlow<Pair<Int, Int>>,
 +    isFullScreenFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
 +    addressBarFocusCounterFlow: kotlinx.coroutines.flow.StateFlow<Int>,
++    showFindInPageFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
++    findQueryFlow: kotlinx.coroutines.flow.StateFlow<String>,
++    findResultFlow: kotlinx.coroutines.flow.StateFlow<FindInPageState>,
++    isCurrentTabBookmarkedFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
++    snackbarMessageFlow: kotlinx.coroutines.flow.StateFlow<String?>,
 +) {
 +    val windowsMap by MultiWindowFeature.windowsFlow.collectAsState()
 +    val browserState by activity.components.core.store.stateFlow.collectAsState()
 +    val isLargeWindow by isLargeWindowFlow.collectAsState(initial = false)
-+    val (_, heightDp) = windowSizeDpFlow.collectAsState().value
 +    val isFullScreen by isFullScreenFlow.collectAsState()
 +    val focusCounter by addressBarFocusCounterFlow.collectAsState()
++    val showFindInPage by showFindInPageFlow.collectAsState()
++    val findQuery by findQueryFlow.collectAsState()
++    val findResult by findResultFlow.collectAsState()
++    val isCurrentTabBookmarked by isCurrentTabBookmarkedFlow.collectAsState()
++    val snackbarMessage by snackbarMessageFlow.collectAsState()
++    val snackbarHostState = remember { SnackbarHostState() }
++    val useBottomToolbar = activity.components.settings.shouldUseBottomToolbar
++
++    LaunchedEffect(snackbarMessage) {
++        val message = snackbarMessage ?: return@LaunchedEffect
++        controller.consumeSnackbarMessage()
++        snackbarHostState.showSnackbar(message)
++    }
 +
 +    val windowState = windowsMap[controller.windowId]
 +    val ownedTabs =
@@ -1413,6 +1760,7 @@ index 00000000..618c2809
 +            ownedTabs.firstOrNull { it.id == selectedId } ?: ownedTabs.firstOrNull()
 +        }
 +    val isPrivateMode = activeTab?.content?.private ?: (windowState?.isPrivateMode == true)
++    val canBookmark = isBookmarkableUrl(activeTab?.content?.url)
 +
 +    var showTabsSheet by remember { mutableStateOf(false) }
 +    var showMenu by remember { mutableStateOf(false) }
@@ -1496,12 +1844,15 @@ index 00000000..618c2809
 +                    )
 +                }
 +
-+                if (!isFullScreen) {
++                val renderToolbar: @Composable (Boolean) -> Unit = { isBottomBar ->
 +                    SecondaryWindowToolbar(
 +                        activeTab = activeTab,
 +                        tabCount = ownedTabs.count { it.content.private == isPrivateMode }.coerceAtLeast(1),
 +                        isWideWindow = isLargeWindow,
++                        isBottomBar = isBottomBar,
 +                        isPrivateMode = isPrivateMode,
++                        canBookmark = canBookmark,
++                        isBookmarked = isCurrentTabBookmarked,
 +                        focusTrigger = focusCounter,
 +                        patchActions = patchToolbarActions,
 +                        showMenu = showMenu,
@@ -1509,6 +1860,7 @@ index 00000000..618c2809
 +                        onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
 +                        onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
 +                        onReloadOrStop = { controller.reloadOrStop() },
++                        onToggleBookmark = { controller.toggleBookmark() },
 +                        onSubmitAddress = { controller.submitAddress(it) },
 +                        onOpenTabSwitcher = { showTabsSheet = true },
 +                        onPatchToolbarEvent = { event -> PatchFeatureHooks.toolbarEventHandled(activity, event) },
@@ -1517,9 +1869,17 @@ index 00000000..618c2809
 +                                expanded = showMenu,
 +                                onDismiss = { showMenu = false },
 +                                activeTab = activeTab,
++                                isWideWindow = isLargeWindow,
 +                                isPrivateMode = isPrivateMode,
++                                canBookmark = canBookmark,
++                                isBookmarked = isCurrentTabBookmarked,
++                                onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
++                                onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
++                                onReloadOrStop = { controller.reloadOrStop() },
 +                                onNewTab = { controller.openTabInWindow(isPrivate = false) },
 +                                onNewPrivateTab = { controller.openTabInWindow(isPrivate = true) },
++                                onFindInPage = { controller.openFindInPage() },
++                                onToggleBookmark = { controller.toggleBookmark() },
 +                                onToggleDesktopSite = { controller.toggleDesktopSite() },
 +                                onShare = {
 +                                    activeTab?.content?.url?.let { url ->
@@ -1529,9 +1889,28 @@ index 00000000..618c2809
 +                                onMoveToMainWindow = {
 +                                    activeTab?.id?.let { MultiWindowFeature.moveTabToPrimaryWindow(it) }
 +                                },
++                                onOpenMainDestination = { dest ->
++                                    MultiWindowFeature.openMainWindowDestination(activity, dest)
++                                },
 +                                onCloseWindow = { activity.finish() },
 +                            )
 +                        },
++                    )
++                }
++
++                val toolbarAtBottom = !isLargeWindow && useBottomToolbar
++                if (!isFullScreen && !toolbarAtBottom) {
++                    renderToolbar(false)
++                }
++                if (!isFullScreen && !toolbarAtBottom && showFindInPage) {
++                    SecondaryFindInPageBar(
++                        query = findQuery,
++                        findState = findResult,
++                        isBottomBar = false,
++                        onQueryChange = { controller.updateFindQuery(it) },
++                        onFindPrevious = { controller.findNext(forward = false) },
++                        onFindNext = { controller.findNext(forward = true) },
++                        onClose = { controller.closeFindInPage() },
 +                    )
 +                }
 +
@@ -1544,18 +1923,25 @@ index 00000000..618c2809
 +                            }
 +                        },
 +                    )
++                    SnackbarHost(
++                        hostState = snackbarHostState,
++                        modifier = Modifier.align(Alignment.BottomCenter),
++                    )
 +                }
 +
-+                if (!isFullScreen && !isLargeWindow && heightDp > AdaptiveTabStrip.MIN_DESKTOP_HEIGHT_DP) {
-+                    SecondaryWindowBottomBar(
-+                        activeTab = activeTab,
-+                        tabCount = ownedTabs.count { it.content.private == isPrivateMode }.coerceAtLeast(1),
-+                        onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
-+                        onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
-+                        onNewTab = { controller.openTabInWindow(isPrivate = isPrivateMode) },
-+                        onTabSwitcher = { showTabsSheet = true },
-+                        onMenu = { showMenu = true },
++                if (!isFullScreen && toolbarAtBottom && showFindInPage) {
++                    SecondaryFindInPageBar(
++                        query = findQuery,
++                        findState = findResult,
++                        isBottomBar = true,
++                        onQueryChange = { controller.updateFindQuery(it) },
++                        onFindPrevious = { controller.findNext(forward = false) },
++                        onFindNext = { controller.findNext(forward = true) },
++                        onClose = { controller.closeFindInPage() },
 +                    )
++                }
++                if (!isFullScreen && toolbarAtBottom) {
++                    renderToolbar(true)
 +                }
 +            }
 +
@@ -1595,7 +1981,10 @@ index 00000000..618c2809
 +    activeTab: TabSessionState?,
 +    tabCount: Int,
 +    isWideWindow: Boolean,
++    isBottomBar: Boolean,
 +    isPrivateMode: Boolean,
++    canBookmark: Boolean,
++    isBookmarked: Boolean,
 +    focusTrigger: Int,
 +    patchActions: List<Action>,
 +    showMenu: Boolean,
@@ -1603,6 +1992,7 @@ index 00000000..618c2809
 +    onBack: () -> Unit,
 +    onForward: () -> Unit,
 +    onReloadOrStop: () -> Unit,
++    onToggleBookmark: () -> Unit,
 +    onSubmitAddress: (String) -> Unit,
 +    onOpenTabSwitcher: () -> Unit,
 +    onPatchToolbarEvent: (PatchToolbarEvent) -> Unit,
@@ -1625,6 +2015,9 @@ index 00000000..618c2809
 +    }
 +
 +    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
++        if (isBottomBar) {
++            SecondaryToolbarDivider(activeTab)
++        }
 +        Row(
 +            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 6.dp),
 +            verticalAlignment = Alignment.CenterVertically,
@@ -1737,6 +2130,37 @@ index 00000000..618c2809
 +                                modifier = Modifier.size(16.dp),
 +                            )
 +                        }
++                    } else if (!isEditing && isWideWindow && canBookmark) {
++                        IconButton(
++                            onClick = onToggleBookmark,
++                            modifier = Modifier.size(28.dp),
++                        ) {
++                            Icon(
++                                painter =
++                                    painterResource(
++                                        if (isBookmarked) {
++                                            iconsR.drawable.mozac_ic_bookmark_fill_24
++                                        } else {
++                                            iconsR.drawable.mozac_ic_bookmark_24
++                                        },
++                                    ),
++                                contentDescription =
++                                    stringResource(
++                                        if (isBookmarked) {
++                                            R.string.multi_window_remove_bookmark
++                                        } else {
++                                            R.string.multi_window_add_bookmark
++                                        },
++                                    ),
++                                modifier = Modifier.size(18.dp),
++                                tint =
++                                    if (isBookmarked) {
++                                        MaterialTheme.colorScheme.primary
++                                    } else {
++                                        MaterialTheme.colorScheme.onSurfaceVariant
++                                    },
++                            )
++                        }
 +                    }
 +                }
 +            }
@@ -1771,16 +2195,23 @@ index 00000000..618c2809
 +            }
 +        }
 +
-+        val progress = activeTab?.content?.progress ?: 0
-+        if (activeTab?.content?.loading == true && progress in 1..99) {
-+            LinearProgressIndicator(
-+                progress = { progress / 100f },
-+                modifier = Modifier.fillMaxWidth().height(2.dp),
-+                drawStopIndicator = {},
-+            )
-+        } else {
-+            HorizontalDivider()
++        if (!isBottomBar) {
++            SecondaryToolbarDivider(activeTab)
 +        }
++    }
++}
++
++@Composable
++private fun SecondaryToolbarDivider(activeTab: TabSessionState?) {
++    val progress = activeTab?.content?.progress ?: 0
++    if (activeTab?.content?.loading == true && progress in 1..99) {
++        LinearProgressIndicator(
++            progress = { progress / 100f },
++            modifier = Modifier.fillMaxWidth().height(2.dp),
++            drawStopIndicator = {},
++        )
++    } else {
++        HorizontalDivider()
 +    }
 +}
 +
@@ -1966,49 +2397,94 @@ index 00000000..618c2809
 +}
 +
 +@Composable
-+private fun SecondaryWindowBottomBar(
-+    activeTab: TabSessionState?,
-+    tabCount: Int,
-+    onBack: () -> Unit,
-+    onForward: () -> Unit,
-+    onNewTab: () -> Unit,
-+    onTabSwitcher: () -> Unit,
-+    onMenu: () -> Unit,
++private fun SecondaryFindInPageBar(
++    query: String,
++    findState: FindInPageState,
++    isBottomBar: Boolean,
++    onQueryChange: (String) -> Unit,
++    onFindPrevious: () -> Unit,
++    onFindNext: () -> Unit,
++    onClose: () -> Unit,
 +) {
-+    HorizontalDivider()
-+    Row(
-+        modifier = Modifier.fillMaxWidth().height(48.dp).background(MaterialTheme.colorScheme.surface),
-+        horizontalArrangement = Arrangement.SpaceEvenly,
-+        verticalAlignment = Alignment.CenterVertically,
-+    ) {
-+        IconButton(onClick = onBack, enabled = activeTab?.content?.canGoBack == true) {
-+            Icon(
-+                painter = painterResource(iconsR.drawable.mozac_ic_back_24),
-+                contentDescription = stringResource(R.string.browser_menu_back),
-+            )
++    val focusRequester = remember { FocusRequester() }
++    LaunchedEffect(Unit) {
++        runCatching { focusRequester.requestFocus() }
++    }
++
++    Column(modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
++        if (isBottomBar) {
++            HorizontalDivider()
 +        }
-+        IconButton(onClick = onForward, enabled = activeTab?.content?.canGoForward == true) {
-+            Icon(
-+                painter = painterResource(iconsR.drawable.mozac_ic_forward_24),
-+                contentDescription = stringResource(R.string.browser_menu_forward),
++        Row(
++            modifier = Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 8.dp),
++            verticalAlignment = Alignment.CenterVertically,
++        ) {
++            Box(
++                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
++                contentAlignment = Alignment.CenterStart,
++            ) {
++                if (query.isEmpty()) {
++                    Text(
++                        text = stringResource(R.string.multi_window_find_hint),
++                        style = MaterialTheme.typography.bodyMedium,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                }
++                BasicTextField(
++                    value = query,
++                    onValueChange = onQueryChange,
++                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
++                    singleLine = true,
++                    textStyle =
++                        MaterialTheme.typography.bodyMedium.copy(
++                            color = MaterialTheme.colorScheme.onSurface,
++                        ),
++                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
++                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
++                    keyboardActions = KeyboardActions(onSearch = { onFindNext() }),
++                )
++            }
++            Text(
++                text = formatFindResultCount(findState.activeMatchOrdinal, findState.numberOfMatches),
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                modifier = Modifier.padding(horizontal = 6.dp),
 +            )
++            IconButton(
++                onClick = onFindPrevious,
++                enabled = findState.numberOfMatches > 0,
++                modifier = Modifier.size(36.dp),
++            ) {
++                Icon(
++                    painter = painterResource(iconsR.drawable.mozac_ic_chevron_up_24),
++                    contentDescription = stringResource(R.string.multi_window_find_previous),
++                    modifier = Modifier.size(20.dp),
++                )
++            }
++            IconButton(
++                onClick = onFindNext,
++                enabled = findState.numberOfMatches > 0,
++                modifier = Modifier.size(36.dp),
++            ) {
++                Icon(
++                    painter = painterResource(iconsR.drawable.mozac_ic_chevron_down_24),
++                    contentDescription = stringResource(R.string.multi_window_find_next),
++                    modifier = Modifier.size(20.dp),
++                )
++            }
++            IconButton(
++                onClick = onClose,
++                modifier = Modifier.size(36.dp),
++            ) {
++                Icon(
++                    painter = painterResource(iconsR.drawable.mozac_ic_cross_20),
++                    contentDescription = stringResource(R.string.multi_window_find_close),
++                    modifier = Modifier.size(18.dp),
++                )
++            }
 +        }
-+        IconButton(onClick = onNewTab) {
-+            Icon(
-+                painter = painterResource(iconsR.drawable.mozac_ic_plus_24),
-+                contentDescription = stringResource(R.string.add_tab),
-+            )
-+        }
-+        TabCounterPill(
-+            count = tabCount,
-+            isPrivate = activeTab?.content?.private == true,
-+            onClick = onTabSwitcher,
-+        )
-+        IconButton(onClick = onMenu) {
-+            Icon(
-+                painter = painterResource(iconsR.drawable.mozac_ic_more_vertical_round_24),
-+                contentDescription = stringResource(R.string.content_description_menu),
-+            )
++        if (!isBottomBar) {
++            HorizontalDivider()
 +        }
 +    }
 +}
@@ -2018,18 +2494,124 @@ index 00000000..618c2809
 +    expanded: Boolean,
 +    onDismiss: () -> Unit,
 +    activeTab: TabSessionState?,
++    isWideWindow: Boolean,
 +    isPrivateMode: Boolean,
++    canBookmark: Boolean,
++    isBookmarked: Boolean,
++    onBack: () -> Unit,
++    onForward: () -> Unit,
++    onReloadOrStop: () -> Unit,
 +    onNewTab: () -> Unit,
 +    onNewPrivateTab: () -> Unit,
++    onFindInPage: () -> Unit,
++    onToggleBookmark: () -> Unit,
 +    onToggleDesktopSite: () -> Unit,
 +    onShare: () -> Unit,
 +    onMoveToMainWindow: () -> Unit,
++    onOpenMainDestination: (String) -> Unit,
 +    onCloseWindow: () -> Unit,
 +) {
++    val canShare = activeTab?.content?.url?.let { it.isNotBlank() && it != ABOUT_HOME_URL } == true
 +    DropdownMenu(
 +        expanded = expanded,
 +        onDismissRequest = onDismiss,
 +    ) {
++        if (!isWideWindow) {
++            Row(
++                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
++                horizontalArrangement = Arrangement.SpaceEvenly,
++                verticalAlignment = Alignment.CenterVertically,
++            ) {
++                IconButton(
++                    onClick = {
++                        onDismiss()
++                        onBack()
++                    },
++                    enabled = activeTab?.content?.canGoBack == true,
++                ) {
++                    Icon(
++                        painter = painterResource(iconsR.drawable.mozac_ic_back_24),
++                        contentDescription = stringResource(R.string.browser_menu_back),
++                    )
++                }
++                IconButton(
++                    onClick = {
++                        onDismiss()
++                        onForward()
++                    },
++                    enabled = activeTab?.content?.canGoForward == true,
++                ) {
++                    Icon(
++                        painter = painterResource(iconsR.drawable.mozac_ic_forward_24),
++                        contentDescription = stringResource(R.string.browser_menu_forward),
++                    )
++                }
++                IconButton(
++                    onClick = {
++                        onDismiss()
++                        onReloadOrStop()
++                    },
++                    enabled = activeTab != null,
++                ) {
++                    Icon(
++                        painter =
++                            painterResource(
++                                if (activeTab?.content?.loading == true) {
++                                    iconsR.drawable.mozac_ic_cross_24
++                                } else {
++                                    iconsR.drawable.mozac_ic_arrow_clockwise_24
++                                },
++                            ),
++                        contentDescription = stringResource(R.string.browser_menu_refresh),
++                    )
++                }
++                IconButton(
++                    onClick = {
++                        onDismiss()
++                        onToggleBookmark()
++                    },
++                    enabled = canBookmark,
++                ) {
++                    Icon(
++                        painter =
++                            painterResource(
++                                if (isBookmarked) {
++                                    iconsR.drawable.mozac_ic_bookmark_fill_24
++                                } else {
++                                    iconsR.drawable.mozac_ic_bookmark_24
++                                },
++                            ),
++                        contentDescription =
++                            stringResource(
++                                if (isBookmarked) {
++                                    R.string.multi_window_remove_bookmark
++                                } else {
++                                    R.string.multi_window_add_bookmark
++                                },
++                            ),
++                        tint =
++                            if (isBookmarked) {
++                                MaterialTheme.colorScheme.primary
++                            } else {
++                                LocalContentColor.current
++                            },
++                    )
++                }
++                IconButton(
++                    onClick = {
++                        onDismiss()
++                        onShare()
++                    },
++                    enabled = canShare,
++                ) {
++                    Icon(
++                        painter = painterResource(iconsR.drawable.mozac_ic_share_android_24),
++                        contentDescription = stringResource(R.string.browser_menu_share),
++                    )
++                }
++            }
++            HorizontalDivider()
++        }
 +        CompositionLocalProvider(LocalDismissMainMenu provides onDismiss) {
 +            Column(modifier = Modifier.width(260.dp)) {
 +                PatchFeatureHooks.all.forEach { it.MainMenuItems(MenuAccessPoint.Browser) }
@@ -2053,6 +2635,46 @@ index 00000000..618c2809
 +            },
 +        )
 +        if (activeTab != null) {
++            DropdownMenuItem(
++                text = { Text(stringResource(R.string.browser_menu_find_in_page)) },
++                leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_search_24), contentDescription = null) },
++                onClick = {
++                    onDismiss()
++                    onFindInPage()
++                },
++            )
++            if (isWideWindow && canBookmark) {
++                DropdownMenuItem(
++                    text = {
++                        Text(
++                            stringResource(
++                                if (isBookmarked) {
++                                    R.string.multi_window_remove_bookmark
++                                } else {
++                                    R.string.multi_window_add_bookmark
++                                },
++                            ),
++                        )
++                    },
++                    leadingIcon = {
++                        Icon(
++                            painter =
++                                painterResource(
++                                    if (isBookmarked) {
++                                        iconsR.drawable.mozac_ic_bookmark_fill_24
++                                    } else {
++                                        iconsR.drawable.mozac_ic_bookmark_24
++                                    },
++                                ),
++                            contentDescription = null,
++                        )
++                    },
++                    onClick = {
++                        onDismiss()
++                        onToggleBookmark()
++                    },
++                )
++            }
 +            val isDesktop = activeTab.content.desktopMode
 +            DropdownMenuItem(
 +                text = {
@@ -2081,16 +2703,18 @@ index 00000000..618c2809
 +                    onToggleDesktopSite()
 +                },
 +            )
-+            DropdownMenuItem(
-+                text = { Text(stringResource(R.string.browser_menu_share)) },
-+                leadingIcon = {
-+                    Icon(painterResource(iconsR.drawable.mozac_ic_share_android_24), contentDescription = null)
-+                },
-+                onClick = {
-+                    onDismiss()
-+                    onShare()
-+                },
-+            )
++            if (isWideWindow && canShare) {
++                DropdownMenuItem(
++                    text = { Text(stringResource(R.string.browser_menu_share)) },
++                    leadingIcon = {
++                        Icon(painterResource(iconsR.drawable.mozac_ic_share_android_24), contentDescription = null)
++                    },
++                    onClick = {
++                        onDismiss()
++                        onShare()
++                    },
++                )
++            }
 +            DropdownMenuItem(
 +                text = { Text(stringResource(R.string.multi_window_move_tab_to_main)) },
 +                leadingIcon = {
@@ -2102,6 +2726,47 @@ index 00000000..618c2809
 +                },
 +            )
 +        }
++        HorizontalDivider()
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.library_bookmarks)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_bookmark_tray_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onOpenMainDestination(HOME_DEST_BOOKMARKS)
++            },
++        )
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.library_history)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_history_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onOpenMainDestination(HOME_DEST_HISTORY)
++            },
++        )
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.library_downloads)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_download_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onOpenMainDestination(HOME_DEST_DOWNLOADS)
++            },
++        )
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.browser_menu_extensions)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_extension_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onOpenMainDestination(HOME_DEST_ADDONS)
++            },
++        )
++        DropdownMenuItem(
++            text = { Text(stringResource(R.string.browser_menu_settings)) },
++            leadingIcon = { Icon(painterResource(iconsR.drawable.mozac_ic_settings_24), contentDescription = null) },
++            onClick = {
++                onDismiss()
++                onOpenMainDestination(HOME_DEST_SETTINGS)
++            },
++        )
 +        HorizontalDivider()
 +        DropdownMenuItem(
 +            text = {
@@ -2215,10 +2880,10 @@ index 00000000..618c2809
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
 new file mode 100644
-index 00000000..4dc01ad3
+index 00000000..f3027bf0
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,21 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2231,13 +2896,21 @@ index 00000000..4dc01ad3
 +    <string name="multi_window_window_tabs_title">Schede finestra (%1$d)</string>
 +    <string name="multi_window_request_mobile_site">Passa al sito mobile</string>
 +    <string name="multi_window_clear_url">Cancella indirizzo</string>
++    <string name="multi_window_add_bookmark">Aggiungi ai segnalibri</string>
++    <string name="multi_window_remove_bookmark">Rimuovi dai segnalibri</string>
++    <string name="multi_window_bookmark_saved">Segnalibro salvato</string>
++    <string name="multi_window_bookmark_removed">Segnalibro rimosso</string>
++    <string name="multi_window_find_hint">Trova nella pagina</string>
++    <string name="multi_window_find_previous">Risultato precedente</string>
++    <string name="multi_window_find_next">Risultato successivo</string>
++    <string name="multi_window_find_close">Chiudi trova nella pagina</string>
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
 new file mode 100644
-index 00000000..e5f26e32
+index 00000000..ea336b84
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,21 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2250,13 +2923,21 @@ index 00000000..e5f26e32
 +    <string name="multi_window_window_tabs_title">Window tabs (%1$d)</string>
 +    <string name="multi_window_request_mobile_site">Switch to mobile site</string>
 +    <string name="multi_window_clear_url">Clear address</string>
++    <string name="multi_window_add_bookmark">Add bookmark</string>
++    <string name="multi_window_remove_bookmark">Remove bookmark</string>
++    <string name="multi_window_bookmark_saved">Bookmark saved</string>
++    <string name="multi_window_bookmark_removed">Bookmark removed</string>
++    <string name="multi_window_find_hint">Find in page</string>
++    <string name="multi_window_find_previous">Previous result</string>
++    <string name="multi_window_find_next">Next result</string>
++    <string name="multi_window_find_close">Close find in page</string>
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
 new file mode 100644
-index 00000000..e0795814
+index 00000000..7ae9755a
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,184 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -2383,6 +3064,57 @@ index 00000000..e0795814
 +        assertEquals("https://mozilla.org", resolveAddressInput("mozilla.org") { "https://search?q=$it" })
 +        assertEquals("http://localhost:8080", resolveAddressInput("http://localhost:8080") { "https://search?q=$it" })
 +        assertEquals("https://search?q=firefox android", resolveAddressInput("firefox android") { "https://search?q=$it" })
++    }
++
++    @Test
++    fun `shouldRedirectHomeLaunch honors forceNewWindow and isNavigationToPrimary`() {
++        assertEquals(
++            HomeLaunchAction.OPEN_SECONDARY_WINDOW,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = true,
++                primaryTaskId = 10,
++                currentTaskId = 10,
++                isRecreating = false,
++                forceNewWindow = true,
++            ),
++        )
++        assertEquals(
++            HomeLaunchAction.FORWARD_TO_PRIMARY_SAME_TASK,
++            shouldRedirectHomeLaunch(
++                hasLivePrimary = true,
++                primaryTaskId = 10,
++                currentTaskId = 25,
++                isRecreating = false,
++                forceNewWindow = true,
++                isNavigationToPrimary = true,
++            ),
++        )
++    }
++
++    @Test
++    fun `isFindInPageShortcut recognizes Ctrl+F only`() {
++        assertTrue(isFindInPageShortcut(KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON))
++        assertFalse(isFindInPageShortcut(KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON))
++        assertFalse(isFindInPageShortcut(KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON))
++        assertFalse(isFindInPageShortcut(KeyEvent.KEYCODE_N, KeyEvent.META_CTRL_ON))
++    }
++
++    @Test
++    fun `formatFindResultCount formats ordinal and handles empty results`() {
++        assertEquals("0/0", formatFindResultCount(0, 0))
++        assertEquals("1/4", formatFindResultCount(0, 4))
++        assertEquals("3/4", formatFindResultCount(2, 4))
++        assertEquals("4/4", formatFindResultCount(9, 4))
++    }
++
++    @Test
++    fun `isBookmarkableUrl accepts http and https URLs only`() {
++        assertTrue(isBookmarkableUrl("https://mozilla.org"))
++        assertTrue(isBookmarkableUrl("HTTP://example.com/path"))
++        assertFalse(isBookmarkableUrl("about:home"))
++        assertFalse(isBookmarkableUrl("moz-extension://1234/popup.html"))
++        assertFalse(isBookmarkableUrl("   "))
++        assertFalse(isBookmarkableUrl(null))
 +    }
 +
 +    @Test
