@@ -285,9 +285,13 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
 - **Finestre multiple indipendenti** (`0120`): permette di tenere aperte più finestre di Firefox contemporaneamente
   (affiancate in split-screen sullo stesso schermo oppure lasciando aperta una finestra su Samsung DeX mentre se ne
   usa un'altra sul telefono).
-  - Dal menu **⋮ → Nuova finestra** (o con **Ctrl+N**), oppure aprendo Firefox su un secondo schermo / in split-screen,
-    si apre una finestra secondaria completa e indipendente con la propria tab strip, toolbar, estensioni, ricerca e
+  - Dal menu **⋮ → Nuova finestra**, dalla **scorciatoia sull'icona di Firefox** nel launcher (pressione prolungata →
+    *Nuova finestra*), con **Ctrl+N** oppure aprendo Firefox su un secondo schermo, si apre una finestra secondaria
+    indipendente con la propria tab strip, toolbar unificata (che rispetta la posizione in alto o in basso scelta in
+    Firefox), estensioni, **download**, **aggiunta/rimozione segnalibri**, **Trova nella pagina** (**Ctrl+F**) e
     modalità desktop/mobile adattiva alle sue sole dimensioni.
+  - Dal menu **⋮** della finestra secondaria hai inoltre accesso rapido a **Segnalibri**, **Cronologia**,
+    **Download**, **Estensioni** e **Impostazioni** nella finestra principale.
   - Nel menu contestuale di ogni scheda (pressione lunga o tasto destro): **Sposta in nuova finestra** / **Sposta nella
     finestra principale**; ogni finestra gestisce esclusivamente le proprie schede senza conflitti.
 
