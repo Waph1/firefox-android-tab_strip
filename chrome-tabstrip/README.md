@@ -54,12 +54,14 @@ funzione, e l'app te lo dice prima di aggiornare.
 | Z Fold **chiuso** (schermo esterno)                   | ❌ nascosta, toolbar da telefono |
 | Tablet o Samsung **DeX** (finestra > 600dp × > 480dp) | ✅ visibile |
 | Split-screen o finestra ridimensionata (≤ 600dp × 480dp) | ❌ nascosta, passa al volo alla UI mobile |
-| Telefono in verticale                                 | ❌ nascosta |
+| Telefono in verticale o in orizzontale (es. video a schermo intero) | ❌ nascosta |
 
-La regola segue **esclusivamente le dimensioni effettive della finestra** dell'app (larghezza > 600dp e altezza
-> 480dp, le stesse soglie usate dalla toolbar di Firefox): funziona allo stesso modo aprendo/chiudendo un pieghevole,
-ridimensionando una finestra su **Samsung DeX** o attivando lo **split-screen** (con un'altra app o con una seconda
-finestra di Firefox). Non dipende dal fatto che il dispositivo fisico sia un tablet.
+La regola segue **le dimensioni effettive della finestra** dell'app (larghezza > 600dp e altezza > 480dp, le stesse
+soglie usate dalla toolbar di Firefox): funziona allo stesso modo aprendo/chiudendo un pieghevole, ridimensionando una
+finestra su **Samsung DeX** o attivando lo **split-screen** (con un'altra app o con una seconda finestra di Firefox). Non
+dipende dal fatto che il dispositivo fisico sia un tablet: fuori dal multi-finestra / DeX è comunque richiesto almeno un
+lato minimo da tablet (`smallestScreenWidthDp ≥ 600dp`), così un telefono ruotato in orizzontale (ad esempio mettendo un
+video a schermo intero) non scatta mai nella modalità desktop.
 
 Quando si apre o si chiude il telefono, o si ridimensiona la finestra:
 
@@ -83,11 +85,14 @@ finestra in split-screen o su Samsung DeX:
 | Situazione                                                                     | Siti                |
 |--------------------------------------------------------------------------------|---------------------|
 | Z Fold **aperto**, tablet, finestra DeX larga (> 600dp × > 480dp)              | 🖥️ versione desktop |
-| Z Fold **chiuso**, telefono, finestra stretta in split-screen o DeX ridotta    | 📱 versione mobile  |
+| Z Fold **chiuso**, telefono (anche in orizzontale), split-screen o DeX ridotta | 📱 versione mobile  |
 
 - La scheda che stai guardando si **ricarica subito** nella nuova versione (passando, ad es., da `m.sito.com` a
   `sito.com` quando torna desktop); le altre schede si ricaricano quando le selezioni, così aprire o chiudere il
   telefono non ricarica decine di pagine tutte insieme.
+- Finché un **video HTML5 è a schermo intero** (es. YouTube in fullscreen, anche da split-screen o DeX), i cambi di
+  orientamento o dimensione della finestra non cambiano modalità né ricaricano la pagina, così la riproduzione non
+  viene interrotta.
 - **Impostazioni → Impostazioni dei siti web → Richiedi sempre sito desktop** viene ricordata **separatamente per lo
   schermo grande e per quello piccolo**: l'interruttore mostra e modifica il valore dello schermo che stai usando. Per
   avere i siti desktop anche a telefono chiuso, ad esempio, basta attivarlo dallo schermo esterno. Predefinito: attivo
@@ -450,13 +455,15 @@ modifiche al repository: in quel caso ti manda un'e-mail e basta riattivarle da 
 File nuovi (`mobile/android/fenix/app/src/...`):
 
 - `browser/tabstrip/AdaptiveTabStrip.kt` — decide, come Chrome, se la finestra attuale è abbastanza grande per la
-  tab strip (e per i siti desktop); è uno stato Compose aggiornato da `HomeActivity` a ogni cambio di configurazione
-  (piega/apertura, rotazione, multi-finestra), così l'interfaccia si ricompone da sola.
+  tab strip (e per i siti desktop), tenendo conto sia di `smallestScreenWidthDp` fuori dal multi-finestra (così i
+  telefoni in orizzontale restano mobile) sia della modalità multi-finestra / Samsung DeX; è uno stato Compose
+  aggiornato da `HomeActivity` a ogni cambio di configurazione (piega/apertura, rotazione, multi-finestra), così
+  l'interfaccia si ricompone da sola.
 - `browser/tabstrip/ChromeStyleTabStrip.kt` — la nuova tab strip in stile Chrome.
 - `browser/desktopmode/AdaptiveDesktopModeMiddleware.kt` — fa sì che la versione desktop/mobile dei siti segua la
-  finestra (al posto di `DesktopModeMiddleware`) e aggiorna le schede aperte quando cambia;
-  `AdaptiveDesktopModeRepository.kt` salva la preferenza per schermo grande e piccolo e le schede con una versione
-  scelta dal menu.
+  finestra (al posto di `DesktopModeMiddleware`) e aggiorna le schede aperte quando cambia, ignorando le schede in
+  fullscreen HTML5; `AdaptiveDesktopModeRepository.kt` salva la preferenza per schermo grande e piccolo e le schede con
+  una versione scelta dal menu.
 - `selfupdate/SelfUpdater.kt` — gli aggiornamenti dall'app, dalle Release di GitHub; `res/values/` e
   `res/values-it/self_update_strings.xml` — i testi delle finestre.
 - `test/.../browser/tabstrip/AdaptiveTabStripTest.kt`, `TabStripModeToggleTest.kt`,
@@ -467,9 +474,9 @@ Modifiche piccole ai file esistenti:
 
 - `utils/Settings.kt` — `isTabStripEnabled` = preferenza utente (`isTabStripPreferenceEnabled`) **e** finestra
   abbastanza grande; rimosso il blocco per i pieghevoli.
-- `HomeActivity.kt` — aggiorna `AdaptiveTabStrip` in `onCreate` e in `onConfigurationChanged` (prima dei fragment)
-  e ricostruisce l'interfaccia quando la strip compare/scompare con la barra degli indirizzi o la strip in basso;
-  avvia `SelfUpdater`.
+- `HomeActivity.kt` — aggiorna `AdaptiveTabStrip` in `onCreate`, `onResume`, `onConfigurationChanged` e
+  `onMultiWindowModeChanged` (saltando l'aggiornamento e il `recreate()` durante un video in fullscreen HTML5) e avvia
+  `SelfUpdater`.
 - `BrowserToolbarComposable.kt`, `HomeToolbarComposable.kt` — ricalcolano la visibilità della strip quando cambia
   la finestra e la mostrano/nascondono con un'animazione.
 - `components/toolbar/BrowserToolbarMiddleware.kt`, `home/toolbar/BrowserToolbarMiddleware.kt` — ricostruiscono i
