@@ -291,11 +291,13 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
   (affiancate in split-screen sullo stesso schermo oppure lasciando aperta una finestra su Samsung DeX mentre se ne
   usa un'altra sul telefono).
   - Dal menu **⋮ → Nuova finestra**, dalla **scorciatoia sull'icona di Firefox** nel launcher (pressione prolungata →
-    *Nuova finestra*), con **Ctrl+N** oppure aprendo Firefox su un secondo schermo, si apre una finestra secondaria
-    indipendente con la propria tab strip, toolbar unificata (che rispetta la posizione in alto o in basso scelta in
-    Firefox), **barra degli indirizzi con i suggerimenti di Firefox** (motore di ricerca, cronologia, segnalibri,
-    schede aperte e link copiato negli appunti), estensioni, **download**, **aggiunta/rimozione segnalibri**, **Trova
-    nella pagina** (**Ctrl+F**) e modalità desktop/mobile adattiva alle sue sole dimensioni.
+    *Nuova finestra*), con **Ctrl+N** oppure aprendo Firefox o un link esterno su un secondo schermo, si apre (o torna
+    in primo piano) una finestra indipendente su quello schermo senza chiudere né spostare la finestra rimasta aperta
+    sull'altro schermo (es. telefono e Samsung DeX). La finestra secondaria ha la propria tab strip, toolbar unificata
+    (che rispetta la posizione in alto o in basso scelta in Firefox), **barra degli indirizzi con i suggerimenti di
+    Firefox** (motore di ricerca, cronologia, segnalibri, schede aperte e link copiato negli appunti), estensioni,
+    **download**, **aggiunta/rimozione segnalibri**, **Trova nella pagina** (**Ctrl+F**) e modalità desktop/mobile
+    adattiva alle sue sole dimensioni.
   - Dal menu **⋮** della finestra secondaria hai inoltre accesso rapido a **Segnalibri**, **Cronologia**,
     **Download**, **Estensioni** e **Impostazioni** nella finestra principale.
   - Puoi spostare qualsiasi scheda tra la finestra principale e una finestra secondaria già aperta (o una nuova

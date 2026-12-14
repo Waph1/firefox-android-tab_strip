@@ -1,15 +1,17 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
 new file mode 100644
-index 00000000..01ea3fca
+index 00000000..6ec347af
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,428 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package org.mozilla.fenix.patchfeatures
 +
++import android.content.Intent
++import android.view.Display
 +import android.view.KeyEvent
 +
 +internal const val PRIMARY_WINDOW_ID = "primary"
@@ -330,22 +332,127 @@ index 00000000..01ea3fca
 +    if (!hasModified && trimmed == initialDisplayUrl.trim()) return ""
 +    return currentText
 +}
++
++internal sealed class LauncherEntryAction {
++    data object LaunchPrimary : LauncherEntryAction()
++
++    data object FocusPrimary : LauncherEntryAction()
++
++    data class FocusSecondary(val windowId: String) : LauncherEntryAction()
++
++    data class LaunchSecondary(val launchAdjacent: Boolean) : LauncherEntryAction()
++}
++
++/**
++ * Decides how [LauncherTrampolineActivity] should route a launcher or app-shortcut entry based on which display owns
++ * the live primary window and whether the caller's display already hosts a secondary Firefox window.
++ */
++@Suppress("LongParameterList")
++internal fun resolveLauncherEntryAction(
++    hasLivePrimary: Boolean,
++    primaryDisplayId: Int?,
++    currentDisplayId: Int,
++    secondaryWindowIdOnCurrentDisplay: String?,
++    forceNewWindow: Boolean,
++    launchAdjacent: Boolean,
++    currentInMultiWindow: Boolean,
++    primaryInMultiWindow: Boolean,
++    primaryIsVisible: Boolean,
++): LauncherEntryAction {
++    if (!hasLivePrimary) {
++        return if (secondaryWindowIdOnCurrentDisplay != null && !forceNewWindow && !launchAdjacent) {
++            LauncherEntryAction.FocusSecondary(secondaryWindowIdOnCurrentDisplay)
++        } else {
++            LauncherEntryAction.LaunchPrimary
++        }
++    }
++    val isCrossDisplay = primaryDisplayId != null && currentDisplayId != primaryDisplayId
++    if (forceNewWindow || launchAdjacent) {
++        return LauncherEntryAction.LaunchSecondary(
++            launchAdjacent = launchAdjacent || (forceNewWindow && !isCrossDisplay),
++        )
++    }
++    if (isCrossDisplay) {
++        return if (secondaryWindowIdOnCurrentDisplay != null) {
++            LauncherEntryAction.FocusSecondary(secondaryWindowIdOnCurrentDisplay)
++        } else {
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = false)
++        }
++    }
++    // On the default phone display, if the primary window is visibly open in split-screen and the
++    // user launches Firefox into the other split-screen pane, open a second independent window.
++    // Never do this on external DeX displays where every freeform window reports isInMultiWindowMode.
++    if (
++        currentDisplayId == Display.DEFAULT_DISPLAY &&
++        currentInMultiWindow &&
++        primaryInMultiWindow &&
++        primaryIsVisible
++    ) {
++        return LauncherEntryAction.LaunchSecondary(launchAdjacent = false)
++    }
++    return LauncherEntryAction.FocusPrimary
++}
++
++internal enum class ExternalIntentRoute {
++    NONE,
++    OPEN_URL,
++    OPEN_NEW_TAB,
++    OPEN_LAUNCHER,
++}
++
++internal const val ACTION_OPEN_TAB_SHORTCUT = "org.mozilla.fenix.OPEN_TAB"
++internal const val ACTION_OPEN_PRIVATE_TAB_SHORTCUT = "org.mozilla.fenix.OPEN_PRIVATE_TAB"
++
++/**
++ * Determines whether an incoming external intent arriving on [currentDisplayId] should be handled in a secondary
++ * window on that display instead of pulling the live primary window off [primaryDisplayId].
++ */
++@Suppress("LongParameterList")
++internal fun resolveCrossDisplayExternalIntent(
++    hasLivePrimary: Boolean,
++    primaryDisplayId: Int?,
++    currentDisplayId: Int,
++    action: String?,
++    dataScheme: String?,
++    hasCustomTabSession: Boolean,
++    hasAppBrowserCategory: Boolean,
++): ExternalIntentRoute {
++    if (!hasLivePrimary || primaryDisplayId == null || currentDisplayId == primaryDisplayId) {
++        return ExternalIntentRoute.NONE
++    }
++    if (hasCustomTabSession) return ExternalIntentRoute.NONE
++    return when {
++        action == ACTION_OPEN_TAB_SHORTCUT || action == ACTION_OPEN_PRIVATE_TAB_SHORTCUT ->
++            ExternalIntentRoute.OPEN_NEW_TAB
++        action == Intent.ACTION_MAIN && hasAppBrowserCategory ->
++            ExternalIntentRoute.OPEN_LAUNCHER
++        action == Intent.ACTION_VIEW &&
++            dataScheme?.lowercase() in setOf("http", "https") ->
++            ExternalIntentRoute.OPEN_URL
++        else -> ExternalIntentRoute.NONE
++    }
++}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
 new file mode 100644
-index 00000000..3819f8b6
+index 00000000..fa6adc34
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
-@@ -0,0 +1,770 @@
+@@ -0,0 +1,1048 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package org.mozilla.fenix.patchfeatures
 +
++import android.app.Activity
++import android.app.ActivityManager
++import android.app.ActivityOptions
 +import android.content.Context
 +import android.content.ContextWrapper
 +import android.content.Intent
++import android.os.Build
 +import android.os.Bundle
++import android.view.Display
 +import android.view.KeyEvent
 +import android.view.KeyboardShortcutInfo
 +import android.widget.Toast
@@ -362,6 +469,7 @@ index 00000000..3819f8b6
 +import androidx.core.content.pm.ShortcutInfoCompat
 +import androidx.core.content.pm.ShortcutManagerCompat
 +import androidx.core.graphics.drawable.IconCompat
++import androidx.lifecycle.Lifecycle
 +import androidx.navigation.findNavController
 +import java.lang.ref.WeakReference
 +import java.util.WeakHashMap
@@ -398,6 +506,7 @@ index 00000000..3819f8b6
 +internal const val HOME_DEST_DOWNLOADS = "downloads"
 +internal const val HOME_DEST_ADDONS = "addons"
 +private const val SHORTCUT_ID_NEW_WINDOW = "patch_open_new_window"
++private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
 +
 +/**
 + * Optional feature "multiple independent windows" (`0120-multi-window.patch`):
@@ -411,6 +520,8 @@ index 00000000..3819f8b6
 +    private val registry = MultiWindowStateRegistry()
 +    private val guardianStarted = AtomicBoolean(false)
 +    private val secondaryActivities = HashMap<String, WeakReference<SecondaryBrowserActivity>>()
++    private val secondaryControllers = HashMap<String, WeakReference<SecondaryWindowController>>()
++    private val lastFocusedSecondaryByDisplay = HashMap<Int, String>()
 +    private val pendingRedirectActions = WeakHashMap<HomeActivity, HomeLaunchAction>()
 +
 +    private var secondaryTabIdsState by mutableStateOf<Set<String>>(emptySet())
@@ -531,6 +642,7 @@ index 00000000..3819f8b6
 +                    } else {
 +                        null
 +                    }
++                val currentDisplayId = activity.currentDisplayId()
 +                // Keep caller's task/display for external launches (e.g. phone while DeX is running),
 +                // while spawning a dedicated task for the launcher "New window" shortcut.
 +                val secondaryIntent =
@@ -546,9 +658,151 @@ index 00000000..3819f8b6
 +                            putExtra(EXTRA_INITIAL_URL, launchUrl)
 +                        }
 +                    }
-+                activity.startActivity(secondaryIntent)
++                val options =
++                    buildLaunchOptions(
++                        displayId = currentDisplayId,
++                        requireExplicitDisplay = currentDisplayId != Display.DEFAULT_DISPLAY,
++                    )
++                activity.startActivity(secondaryIntent, options)
 +            }
 +        }
++        return true
++    }
++
++    override fun onLauncherEntry(activity: LauncherTrampolineActivity): Boolean {
++        val currentDisplayId = activity.currentDisplayId()
++        var primaryDisplayId: Int?
++        var primaryTaskIdSnapshot: Int?
++        var hasLivePrimary: Boolean
++        var primaryInMultiWindow: Boolean
++        var primaryIsVisible: Boolean
++        var secondaryOnDisplay: String?
++        synchronized(lock) {
++            val primary = primaryActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
++            hasLivePrimary = primary != null
++            primaryDisplayId = primary?.currentDisplayId()
++            primaryTaskIdSnapshot = primary?.taskId
++            primaryInMultiWindow = primary?.isInMultiWindowMode == true
++            primaryIsVisible = primary?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) == true
++            secondaryOnDisplay = findLiveSecondaryWindowOnDisplayLocked(currentDisplayId)
++        }
++
++        val incoming = activity.intent
++        val forceNewWindow = incoming?.action == ACTION_OPEN_NEW_WINDOW
++        val launchAdjacent = incoming != null && (incoming.flags and Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0
++
++        when (
++            val action =
++                resolveLauncherEntryAction(
++                    hasLivePrimary = hasLivePrimary,
++                    primaryDisplayId = primaryDisplayId,
++                    currentDisplayId = currentDisplayId,
++                    secondaryWindowIdOnCurrentDisplay = secondaryOnDisplay,
++                    forceNewWindow = forceNewWindow,
++                    launchAdjacent = launchAdjacent,
++                    currentInMultiWindow = activity.isInMultiWindowMode,
++                    primaryInMultiWindow = primaryInMultiWindow,
++                    primaryIsVisible = primaryIsVisible,
++                )
++        ) {
++            LauncherEntryAction.LaunchPrimary -> {
++                launchPrimaryOnDisplay(activity, currentDisplayId)
++            }
++            LauncherEntryAction.FocusPrimary -> {
++                val moved = primaryTaskIdSnapshot != null && moveTaskToFront(activity, primaryTaskIdSnapshot)
++                if (!moved) {
++                    launchPrimaryOnDisplay(activity, currentDisplayId)
++                }
++            }
++            is LauncherEntryAction.FocusSecondary -> {
++                val targetActivity =
++                    synchronized(lock) {
++                        secondaryActivities[action.windowId]
++                            ?.get()
++                            ?.takeUnless { it.isFinishing || it.isDestroyed }
++                    }
++                val moved = targetActivity != null && moveTaskToFront(activity, targetActivity.taskId)
++                if (!moved) {
++                    launchSecondaryOnDisplay(
++                        context = activity,
++                        displayId = currentDisplayId,
++                        launchAdjacent = false,
++                        requireExplicitDisplay = true,
++                    )
++                }
++            }
++            is LauncherEntryAction.LaunchSecondary -> {
++                val isCrossDisplay = primaryDisplayId != null && currentDisplayId != primaryDisplayId
++                launchSecondaryOnDisplay(
++                    context = activity,
++                    displayId = currentDisplayId,
++                    launchAdjacent = action.launchAdjacent,
++                    requireExplicitDisplay = isCrossDisplay || currentDisplayId != Display.DEFAULT_DISPLAY,
++                )
++            }
++        }
++        return true
++    }
++
++    override fun onExternalIntent(
++        activity: Activity,
++        intent: Intent,
++        isPrivate: Boolean,
++    ): Boolean {
++        val currentDisplayId = activity.currentDisplayId()
++        var primaryDisplayId: Int?
++        var hasLivePrimary: Boolean
++        var secondaryOnDisplay: String?
++        synchronized(lock) {
++            val primary = primaryActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }
++            hasLivePrimary = primary != null
++            primaryDisplayId = primary?.currentDisplayId()
++            secondaryOnDisplay = findLiveSecondaryWindowOnDisplayLocked(currentDisplayId)
++        }
++
++        val route =
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = hasLivePrimary,
++                primaryDisplayId = primaryDisplayId,
++                currentDisplayId = currentDisplayId,
++                action = intent.action,
++                dataScheme = runCatching { intent.data?.scheme }.getOrNull(),
++                hasCustomTabSession = intent.hasExtra(EXTRA_CUSTOM_TABS_SESSION),
++                hasAppBrowserCategory = intent.hasCategory(Intent.CATEGORY_APP_BROWSER),
++            )
++        if (route == ExternalIntentRoute.NONE) return false
++
++        val targetPrivate = isPrivate || intent.action == ACTION_OPEN_PRIVATE_TAB_SHORTCUT
++        val url = if (route == ExternalIntentRoute.OPEN_URL) runCatching { intent.dataString }.getOrNull() else null
++
++        if (secondaryOnDisplay != null) {
++            var targetActivity: SecondaryBrowserActivity?
++            var targetController: SecondaryWindowController?
++            synchronized(lock) {
++                targetActivity =
++                    secondaryActivities[secondaryOnDisplay]
++                        ?.get()
++                        ?.takeUnless { it.isFinishing || it.isDestroyed }
++                targetController = secondaryControllers[secondaryOnDisplay]?.get()
++            }
++            val liveActivity = targetActivity
++            val liveController = targetController
++            if (liveActivity != null && liveController != null && moveTaskToFront(activity, liveActivity.taskId)) {
++                if (route == ExternalIntentRoute.OPEN_URL || route == ExternalIntentRoute.OPEN_NEW_TAB) {
++                    liveController.openExternalUrl(url = url, isPrivate = targetPrivate)
++                }
++                return true
++            }
++        }
++
++        launchSecondaryOnDisplay(
++            context = activity,
++            displayId = currentDisplayId,
++            launchAdjacent = false,
++            requireExplicitDisplay = true,
++            initialUrl = url,
++            isPrivate = targetPrivate,
++        )
 +        return true
 +    }
 +
@@ -566,7 +820,20 @@ index 00000000..3819f8b6
 +                )
 +                putExtra(EXTRA_OPEN_HOME_DESTINATION, destination)
 +            }
-+        context.startActivity(intent)
++        val homeDisplayId =
++            synchronized(lock) {
++                primaryActivityRef?.get()?.takeUnless { it.isFinishing || it.isDestroyed }?.currentDisplayId()
++            }
++        val options =
++            if (homeDisplayId != null) {
++                buildLaunchOptions(
++                    displayId = homeDisplayId,
++                    requireExplicitDisplay = homeDisplayId != Display.DEFAULT_DISPLAY,
++                )
++            } else {
++                null
++            }
++        context.startActivity(intent, options)
 +    }
 +
 +    private fun handlePendingHomeDestination(
@@ -595,11 +862,10 @@ index 00000000..3819f8b6
 +    private fun publishNewWindowShortcut(appContext: Context) {
 +        val shortcutIntent =
 +            Intent(ACTION_OPEN_NEW_WINDOW).apply {
-+                setClass(appContext, HomeActivity::class.java)
++                setClass(appContext, LauncherTrampolineActivity::class.java)
 +                addFlags(
 +                    Intent.FLAG_ACTIVITY_NEW_TASK or
-+                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK or
-+                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT,
++                        Intent.FLAG_ACTIVITY_MULTIPLE_TASK,
 +                )
 +            }
 +        val shortcut =
@@ -780,6 +1046,7 @@ index 00000000..3819f8b6
 +        val home = primaryActivityRef?.get() ?: return
 +        if (home.isFinishing || home.isDestroyed) return
 +        val anchor = context ?: home
++        if (moveTaskToFront(anchor, home.taskId)) return
 +        val bringToFront =
 +            Intent(anchor, HomeActivity::class.java).apply {
 +                addFlags(
@@ -787,7 +1054,8 @@ index 00000000..3819f8b6
 +                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
 +                )
 +            }
-+        anchor.startActivity(bringToFront)
++        val options = buildLaunchOptions(home.currentDisplayId(), requireExplicitDisplay = true)
++        anchor.startActivity(bringToFront, options)
 +    }
 +
 +    internal fun openNewWindow(
@@ -901,10 +1169,16 @@ index 00000000..3819f8b6
 +    internal fun registerSecondaryActivity(
 +        windowId: String,
 +        activity: SecondaryBrowserActivity,
++        controller: SecondaryWindowController? = null,
 +        isPrivate: Boolean = false,
 +    ) {
++        val displayId = activity.currentDisplayId()
 +        synchronized(lock) {
 +            secondaryActivities[windowId] = WeakReference(activity)
++            if (controller != null) {
++                secondaryControllers[windowId] = WeakReference(controller)
++            }
++            lastFocusedSecondaryByDisplay[displayId] = windowId
 +            registry.openWindow(windowId, isPrivate)
 +            publishStateLocked()
 +        }
@@ -918,6 +1192,12 @@ index 00000000..3819f8b6
 +        if (!hasFocus) return
 +        synchronized(lock) {
 +            focusedWindowId = windowId
++            secondaryActivities[windowId]
++                ?.get()
++                ?.takeUnless { it.isFinishing || it.isDestroyed }
++                ?.let { activity ->
++                    lastFocusedSecondaryByDisplay[activity.currentDisplayId()] = windowId
++                }
 +        }
 +    }
 +
@@ -977,6 +1257,8 @@ index 00000000..3819f8b6
 +        val ownedTabIds =
 +            synchronized(lock) {
 +                secondaryActivities.remove(windowId)
++                secondaryControllers.remove(windowId)
++                lastFocusedSecondaryByDisplay.entries.removeAll { it.value == windowId }
 +                if (focusedWindowId == windowId) {
 +                    focusedWindowId = PRIMARY_WINDOW_ID
 +                }
@@ -1084,11 +1366,109 @@ index 00000000..3819f8b6
 +        }
 +    }
 +
++    private fun findLiveSecondaryWindowOnDisplayLocked(displayId: Int): String? {
++        fun isLiveOnDisplay(windowId: String): Boolean {
++            val activity = secondaryActivities[windowId]?.get() ?: return false
++            if (activity.isFinishing || activity.isDestroyed) return false
++            return activity.currentDisplayId() == displayId
++        }
++
++        val currentFocused = focusedWindowId
++        if (currentFocused != null && currentFocused != PRIMARY_WINDOW_ID && isLiveOnDisplay(currentFocused)) {
++            return currentFocused
++        }
++        val lastOnDisplay = lastFocusedSecondaryByDisplay[displayId]
++        if (lastOnDisplay != null && isLiveOnDisplay(lastOnDisplay)) {
++            return lastOnDisplay
++        }
++        return secondaryActivities.keys.firstOrNull { isLiveOnDisplay(it) }
++    }
++
++    private fun launchPrimaryOnDisplay(
++        context: Context,
++        displayId: Int,
++    ) {
++        val homeIntent =
++            Intent(context, HomeActivity::class.java).apply {
++                action = Intent.ACTION_MAIN
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
++                )
++            }
++        val options =
++            buildLaunchOptions(
++                displayId = displayId,
++                requireExplicitDisplay = displayId != Display.DEFAULT_DISPLAY,
++            )
++        context.startActivity(homeIntent, options)
++    }
++
++    @Suppress("LongParameterList")
++    private fun launchSecondaryOnDisplay(
++        context: Context,
++        displayId: Int,
++        launchAdjacent: Boolean,
++        requireExplicitDisplay: Boolean,
++        initialUrl: String? = null,
++        isPrivate: Boolean = false,
++    ) {
++        val secondaryIntent =
++            Intent(context, SecondaryBrowserActivity::class.java).apply {
++                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
++                if (launchAdjacent) {
++                    addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
++                }
++                if (!initialUrl.isNullOrBlank()) {
++                    putExtra(EXTRA_INITIAL_URL, initialUrl)
++                }
++                if (isPrivate) {
++                    putExtra(EXTRA_INITIAL_PRIVATE, true)
++                }
++            }
++        val options = buildLaunchOptions(displayId = displayId, requireExplicitDisplay = requireExplicitDisplay)
++        context.startActivity(secondaryIntent, options)
++    }
++
++    private fun buildLaunchOptions(
++        displayId: Int,
++        requireExplicitDisplay: Boolean,
++    ): Bundle? {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
++        if (!requireExplicitDisplay && displayId == Display.DEFAULT_DISPLAY) return null
++        return ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
++    }
++
++    private fun moveTaskToFront(
++        context: Context,
++        targetTaskId: Int,
++    ): Boolean {
++        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return false
++        val appTasks = runCatching { activityManager.appTasks }.getOrNull().orEmpty()
++        for (appTask in appTasks) {
++            val info = runCatching { appTask.taskInfo }.getOrNull() ?: continue
++            val taskId =
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                    info.taskId
++                } else {
++                    @Suppress("DEPRECATION")
++                    info.id
++                }
++            if (taskId == targetTaskId && runCatching { appTask.moveToFront() }.isSuccess) {
++                return true
++            }
++        }
++        return false
++    }
++
 +    @VisibleForTesting
 +    internal fun resetForTests() {
 +        synchronized(lock) {
 +            registry.snapshot().keys.forEach { registry.closeWindow(it) }
 +            secondaryActivities.clear()
++            secondaryControllers.clear()
++            lastFocusedSecondaryByDisplay.clear()
 +            pendingRedirectActions.clear()
 +            primaryActivityRef = null
 +            primaryTaskId = null
@@ -1108,10 +1488,10 @@ index 00000000..3819f8b6
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
 new file mode 100644
-index 00000000..d38f7f77
+index 00000000..b732304c
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
-@@ -0,0 +1,2361 @@
+@@ -0,0 +1,2373 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -1378,7 +1758,7 @@ index 00000000..d38f7f77
 +
 +    init {
 +        val initialPrivate = activity.intent?.getBooleanExtra(EXTRA_INITIAL_PRIVATE, false) ?: false
-+        MultiWindowFeature.registerSecondaryActivity(windowId, activity, initialPrivate)
++        MultiWindowFeature.registerSecondaryActivity(windowId, activity, this, initialPrivate)
 +        initializeWindowTabs(activity.intent)
 +
 +        activity.onBackPressedDispatcher.addCallback(activity, backCallback)
@@ -1565,6 +1945,18 @@ index 00000000..d38f7f77
 +                private = isPrivate,
 +            )
 +        MultiWindowFeature.claimTab(windowId, newTabId, select = true, isPrivate = isPrivate)
++    }
++
++    internal fun openExternalUrl(
++        url: String?,
++        isPrivate: Boolean,
++    ) {
++        activity.runOnUiThread {
++            if (!activity.isFinishing && !activity.isDestroyed) {
++                val targetUrl = url?.takeIf { it.isNotBlank() } ?: ABOUT_HOME_URL
++                openTabInWindow(url = targetUrl, isPrivate = isPrivate)
++            }
++        }
 +    }
 +
 +    internal fun selectTabInWindow(tabId: String) {
@@ -3537,16 +3929,18 @@ index 00000000..70bc66ae
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
 new file mode 100644
-index 00000000..0a2fc681
+index 00000000..6542e1c4
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
-@@ -0,0 +1,258 @@
+@@ -0,0 +1,595 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package org.mozilla.fenix.patchfeatures
 +
++import android.content.Intent
++import android.view.Display
 +import android.view.KeyEvent
 +import org.junit.Assert.assertEquals
 +import org.junit.Assert.assertFalse
@@ -3790,6 +4184,341 @@ index 00000000..0a2fc681
 +                currentText = "yt",
 +                initialDisplayUrl = "",
 +                hasModified = true,
++            ),
++        )
++    }
++
++    @Test
++    fun `resolveLauncherEntryAction isolates Phone and DeX windows across displays`() {
++        // Cold start -> launch HomeActivity.
++        assertEquals(
++            LauncherEntryAction.LaunchPrimary,
++            resolveLauncherEntryAction(
++                hasLivePrimary = false,
++                primaryDisplayId = null,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Primary closed while secondary is still live on the current display -> focus existing secondary.
++        assertEquals(
++            LauncherEntryAction.FocusSecondary("sec_phone"),
++            resolveLauncherEntryAction(
++                hasLivePrimary = false,
++                primaryDisplayId = null,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = "sec_phone",
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Primary closed while secondary is live, but user tapped "New window" -> launch HomeActivity.
++        assertEquals(
++            LauncherEntryAction.LaunchPrimary,
++            resolveLauncherEntryAction(
++                hasLivePrimary = false,
++                primaryDisplayId = null,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = "sec_phone",
++                forceNewWindow = true,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Firefox open on DeX (display 2), tap Firefox icon on Phone (display 0) -> open secondary on Phone.
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = false),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++
++        // Firefox open on DeX (display 2) AND secondary already open on Phone -> focus Phone secondary.
++        assertEquals(
++            LauncherEntryAction.FocusSecondary("sec_1"),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = "sec_1",
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++
++        // Firefox open on Phone (display 0), tap Firefox icon on DeX (display 2) -> open secondary on DeX.
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = false),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = 2,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = true,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Firefox open on Phone AND secondary already open on DeX -> focus DeX secondary.
++        assertEquals(
++            LauncherEntryAction.FocusSecondary("sec_2"),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = 2,
++                secondaryWindowIdOnCurrentDisplay = "sec_2",
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = true,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Same-display DeX tap where freeform reports isInMultiWindowMode -> focus DeX primary, do not duplicate.
++        assertEquals(
++            LauncherEntryAction.FocusPrimary,
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = 2,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = true,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++
++        // Same-display Phone normal tap -> focus Phone primary.
++        assertEquals(
++            LauncherEntryAction.FocusPrimary,
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Same-display Phone split-screen launch with visible primary -> open secondary window.
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = false),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = true,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++
++        // Same-display Phone multi-window launch when primary is backgrounded -> focus primary.
++        assertEquals(
++            LauncherEntryAction.FocusPrimary,
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = false,
++                launchAdjacent = false,
++                currentInMultiWindow = true,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++
++        // Explicit "New window" shortcut on same display vs cross-display, and LAUNCH_ADJACENT flag.
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = true),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = Display.DEFAULT_DISPLAY,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = null,
++                forceNewWindow = true,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = false,
++                primaryIsVisible = false,
++            ),
++        )
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = false),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = "sec_1",
++                forceNewWindow = true,
++                launchAdjacent = false,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++        assertEquals(
++            LauncherEntryAction.LaunchSecondary(launchAdjacent = true),
++            resolveLauncherEntryAction(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                secondaryWindowIdOnCurrentDisplay = "sec_1",
++                forceNewWindow = false,
++                launchAdjacent = true,
++                currentInMultiWindow = false,
++                primaryInMultiWindow = true,
++                primaryIsVisible = true,
++            ),
++        )
++    }
++
++    @Test
++    fun `resolveCrossDisplayExternalIntent routes cross-display links and shortcuts without moving primary`() {
++        assertEquals(
++            ExternalIntentRoute.NONE,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = false,
++                primaryDisplayId = null,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "https",
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.NONE,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = 2,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "https",
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.OPEN_URL,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "https",
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.OPEN_URL,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "HTTP",
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.NONE,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "https",
++                hasCustomTabSession = true,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.NONE,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_VIEW,
++                dataScheme = "fenix",
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.OPEN_NEW_TAB,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = ACTION_OPEN_TAB_SHORTCUT,
++                dataScheme = null,
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.OPEN_NEW_TAB,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = ACTION_OPEN_PRIVATE_TAB_SHORTCUT,
++                dataScheme = null,
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = false,
++            ),
++        )
++        assertEquals(
++            ExternalIntentRoute.OPEN_LAUNCHER,
++            resolveCrossDisplayExternalIntent(
++                hasLivePrimary = true,
++                primaryDisplayId = 2,
++                currentDisplayId = Display.DEFAULT_DISPLAY,
++                action = Intent.ACTION_MAIN,
++                dataScheme = null,
++                hasCustomTabSession = false,
++                hasAppBrowserCategory = true,
 +            ),
 +        )
 +    }

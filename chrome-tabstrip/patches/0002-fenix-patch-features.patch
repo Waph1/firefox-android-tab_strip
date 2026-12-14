@@ -1,5 +1,5 @@
 diff --git a/mobile/android/fenix/app/src/main/AndroidManifest.xml b/mobile/android/fenix/app/src/main/AndroidManifest.xml
-index 221b8484..b5bbd9be 100644
+index 221b8484..972444cc 100644
 --- a/mobile/android/fenix/app/src/main/AndroidManifest.xml
 +++ b/mobile/android/fenix/app/src/main/AndroidManifest.xml
 @@ -88,6 +88,17 @@
@@ -20,7 +20,236 @@ index 221b8484..b5bbd9be 100644
          <!--
            We inherited this entry (${applicationId}.App) from Fennec. We need to keep this as our
            main launcher to avoid launcher icons on the home screen disappearing for all our users.
-@@ -518,7 +529,7 @@
+@@ -98,16 +109,20 @@
+         <activity-alias
+             android:name="${applicationId}.App"
+             android:exported="true"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+ 
+                 <category android:name="android.intent.category.LAUNCHER" />
++                <category android:name="android.intent.category.MULTIWINDOW_LAUNCHER" />
+             </intent-filter>
+ 
+             <meta-data
+                 android:name="android.app.shortcuts"
+                 android:resource="@xml/shortcuts" />
++            <property
++                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
++                android:value="true" />
+         </activity-alias>
+ 
+         <activity-alias
+@@ -116,7 +131,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_alternative"
+             android:roundIcon="@mipmap/ic_launcher_round_alternative"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -138,7 +153,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_light"
+             android:roundIcon="@mipmap/ic_launcher_solid_light"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -154,7 +169,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_dark"
+             android:roundIcon="@mipmap/ic_launcher_solid_dark"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -170,7 +185,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_red"
+             android:roundIcon="@mipmap/ic_launcher_solid_red"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -186,7 +201,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_green"
+             android:roundIcon="@mipmap/ic_launcher_solid_green"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -202,7 +217,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_blue"
+             android:roundIcon="@mipmap/ic_launcher_solid_blue"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -218,7 +233,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_purple"
+             android:roundIcon="@mipmap/ic_launcher_solid_purple"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -234,7 +249,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_solid_purple_dark"
+             android:roundIcon="@mipmap/ic_launcher_solid_purple_dark"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -252,7 +267,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_sunrise"
+             android:roundIcon="@mipmap/ic_launcher_gradient_sunrise"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -268,7 +283,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_golden_hour"
+             android:roundIcon="@mipmap/ic_launcher_gradient_golden_hour"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -284,7 +299,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_sunset"
+             android:roundIcon="@mipmap/ic_launcher_gradient_sunset"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -300,7 +315,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_blue_hour"
+             android:roundIcon="@mipmap/ic_launcher_gradient_blue_hour"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -316,7 +331,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_twilight"
+             android:roundIcon="@mipmap/ic_launcher_gradient_twilight"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -332,7 +347,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_midnight"
+             android:roundIcon="@mipmap/ic_launcher_gradient_midnight"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -348,7 +363,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_gradient_northern_lights"
+             android:roundIcon="@mipmap/ic_launcher_gradient_northern_lights"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -366,7 +381,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_retro_2004"
+             android:roundIcon="@mipmap/ic_launcher_retro_2004"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -382,7 +397,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_pixelated"
+             android:roundIcon="@mipmap/ic_launcher_pixelated"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -398,7 +413,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_cuddling"
+             android:roundIcon="@mipmap/ic_launcher_cuddling"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -414,7 +429,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_pride"
+             android:roundIcon="@mipmap/ic_launcher_pride"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -430,7 +445,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_flaming"
+             android:roundIcon="@mipmap/ic_launcher_flaming"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -446,7 +461,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_minimal"
+             android:roundIcon="@mipmap/ic_launcher_minimal"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -462,7 +477,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_momo"
+             android:roundIcon="@mipmap/ic_launcher_momo"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -477,7 +492,7 @@
+             android:exported="true"
+             android:icon="@mipmap/ic_launcher_cool"
+             android:roundIcon="@mipmap/ic_launcher_cool"
+-            android:targetActivity="HomeActivity">
++            android:targetActivity=".patchfeatures.LauncherTrampolineActivity">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+@@ -518,7 +533,7 @@
              android:theme="@style/SplashScreenThemeBase"
              android:exported="true"
              android:configChanges="keyboard|keyboardHidden|mcc|mnc|orientation|screenSize|layoutDirection|smallestScreenSize|screenLayout"
@@ -29,28 +258,47 @@ index 221b8484..b5bbd9be 100644
              android:resizeableActivity="true"
              android:supportsPictureInPicture="true"
              android:windowSoftInputMode="adjustResize">
-@@ -554,8 +565,21 @@
+@@ -554,6 +569,40 @@
                  <data android:host="settings_private_browsing"/>
                  <data android:host="protections_dashboard"/>
              </intent-filter>
 +            <property
 +                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
 +                android:value="true" />
-         </activity>
- 
++        </activity>
++
++        <activity
++            android:name=".patchfeatures.LauncherTrampolineActivity"
++            android:theme="@style/Theme.Transparent"
++            android:exported="true"
++            android:taskAffinity=""
++            android:documentLaunchMode="always"
++            android:excludeFromRecents="true"
++            android:noHistory="true"
++            android:relinquishTaskIdentity="true"
++            android:resizeableActivity="true"
++            android:configChanges="keyboard|keyboardHidden|mcc|mnc|orientation|screenSize|layoutDirection|smallestScreenSize|screenLayout|uiMode|density">
++            <property
++                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
++                android:value="true" />
++        </activity>
++
 +        <activity
 +            android:name=".patchfeatures.SecondaryBrowserActivity"
 +            android:theme="@style/NormalTheme"
 +            android:exported="false"
++            android:taskAffinity=""
 +            android:configChanges="keyboard|keyboardHidden|mcc|mnc|orientation|screenSize|layoutDirection|smallestScreenSize|screenLayout"
 +            android:launchMode="standard"
 +            android:resizeableActivity="true"
 +            android:supportsPictureInPicture="true"
-+            android:windowSoftInputMode="adjustResize" />
-+
++            android:windowSoftInputMode="adjustResize">
++            <property
++                android:name="android.window.PROPERTY_SUPPORTS_MULTI_INSTANCE_SYSTEM_UI"
++                android:value="true" />
+         </activity>
+ 
          <activity
-             android:name=".customtabs.ExternalAppBrowserActivity"
-             android:autoRemoveFromRecents="false"
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
 index 81166bea..c4f90704 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/AppRequestInterceptor.kt
@@ -89,7 +337,7 @@ index 81166bea..c4f90704 100644
          val riskLevel = getRiskLevel(improvedErrorType)
  
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
-index d79cd357..7d8a4390 100644
+index d83b928a..bc326ec7 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/HomeActivity.kt
 @@ -20,7 +20,9 @@ import android.text.format.DateUtils
@@ -191,7 +439,7 @@ index d79cd357..7d8a4390 100644
  
          // Diagnostic breadcrumb for "Display already aquired" crash:
          // https://github.com/mozilla-mobile/android-components/issues/7960
-@@ -1137,6 +1171,10 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1144,6 +1178,10 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
              return
          }
  
@@ -202,7 +450,7 @@ index d79cd357..7d8a4390 100644
          // Warm-launch path for the Glean debug intent; onCreate handles cold start (Nightly/Debug only).
          DefaultGleanDebugToolsStorage.persistDebugViewTagIfRequested(intent, components.settings)
  
-@@ -1416,6 +1454,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1423,6 +1461,8 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -211,7 +459,7 @@ index d79cd357..7d8a4390 100644
          // The KEYCODE_MENU event is handled here instead of onKeyDown or onKeyUp because
          // after navigating to another fragment like Settings or Bookmarks, and then back this
          // key event is somehow getting consumed before it reaches onKeyDown or onKeyUp.
-@@ -1435,6 +1475,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1442,6 +1482,15 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
          return super.dispatchKeyEvent(event)
      }
  
@@ -227,7 +475,7 @@ index d79cd357..7d8a4390 100644
      final override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
          // Inspired by
          // https://searchfox.org/mozilla-esr68/source/mobile/android/base/java/org/mozilla/gecko/BrowserApp.java#584-613
-@@ -1778,6 +1827,12 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
+@@ -1785,6 +1834,12 @@ open class HomeActivity : LocaleAwareAppCompatActivity(), NavHostActivity, Crash
      }
  
      private fun openPopup(webExtensionState: WebExtensionState) {
@@ -241,10 +489,30 @@ index d79cd357..7d8a4390 100644
              NavGraphDirections.actionGlobalWebExtensionActionPopupFragment(
                  webExtensionId = webExtensionState.id,
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
-index f83d4d5d..95afee29 100644
+index f83d4d5d..81516598 100644
 --- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/IntentReceiverActivity.kt
-@@ -138,7 +138,15 @@ class IntentReceiverActivity : Activity() {
+@@ -31,6 +31,7 @@ import org.mozilla.fenix.components.IntentProcessorType
+ import org.mozilla.fenix.components.getType
+ import org.mozilla.fenix.ext.components
+ import org.mozilla.fenix.ext.isIntentInternal
++import org.mozilla.fenix.patchfeatures.PatchFeatureHooks
+ import org.mozilla.fenix.perf.MarkersActivityLifecycleCallbacks
+ import org.mozilla.fenix.perf.StartupTimeline
+ import org.mozilla.fenix.settings.SupportUtils
+@@ -109,6 +110,11 @@ class IntentReceiverActivity : Activity() {
+             }
+         }
+ 
++        if (PatchFeatureHooks.externalIntentHandled(this, intent, private)) {
++            finish()
++            return
++        }
++
+         val processor = getIntentProcessors(private).firstOrNull { it.process(intent) }
+         val intentProcessorType = components.intentProcessors.getType(processor)
+ 
+@@ -138,7 +144,15 @@ class IntentReceiverActivity : Activity() {
  
      /** Opens [HomeActivity] without forwarding the incoming intent. */
      private fun launchHome() {
@@ -261,7 +529,7 @@ index f83d4d5d..95afee29 100644
      }
  
      /** Returns whether onboarding is complete. If onboarding is disabled, it is treated as onboarded. */
-@@ -160,6 +168,13 @@ class IntentReceiverActivity : Activity() {
+@@ -160,6 +174,13 @@ class IntentReceiverActivity : Activity() {
      @VisibleForTesting
      internal fun launch(intent: Intent, intentProcessorType: IntentProcessorType) {
          intent.setClassName(applicationContext, intentProcessorType.activityClassName)
@@ -1675,24 +1943,90 @@ index 5378a451..4021dcb2 100644
                  searchSuggestionsContent(Modifier.weight(1f))
              }
          }
-diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/LauncherTrampolineActivity.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/LauncherTrampolineActivity.kt
 new file mode 100644
-index 00000000..3e995c8d
+index 00000000..299150ee
 --- /dev/null
-+++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
-@@ -0,0 +1,741 @@
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/LauncherTrampolineActivity.kt
+@@ -0,0 +1,57 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +
 +package org.mozilla.fenix.patchfeatures
 +
++import android.app.Activity
++import android.app.ActivityOptions
++import android.content.Intent
++import android.os.Build
++import android.os.Bundle
++import android.view.Display
++import org.mozilla.fenix.HomeActivity
++
++/**
++ * Lightweight launcher trampoline declared as `documentLaunchMode="always"` with empty `taskAffinity`.
++ *
++ * Launcher icons point to this activity instead of [HomeActivity] directly so that tapping Firefox on one display
++ * (for example, the phone screen while [HomeActivity] is running on Samsung DeX, or vice versa) always delivers a
++ * fresh launch on the caller's display instead of Android reparenting and closing the existing window on the other
++ * display.
++ */
++class LauncherTrampolineActivity : Activity() {
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++
++        val handled = PatchFeatureHooks.launcherEntryHandled(this)
++        if (!handled) {
++            val homeIntent =
++                Intent(this, HomeActivity::class.java).apply {
++                    action = Intent.ACTION_MAIN
++                    addFlags(
++                        Intent.FLAG_ACTIVITY_NEW_TASK or
++                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
++                            Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
++                    )
++                }
++            val displayId = currentDisplayId()
++            val options =
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && displayId != Display.DEFAULT_DISPLAY) {
++                    ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle()
++                } else {
++                    null
++                }
++            startActivity(homeIntent, options)
++        }
++
++        finishAndRemoveTask()
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
++            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
++            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
++        } else {
++            @Suppress("DEPRECATION")
++            overridePendingTransition(0, 0)
++        }
++    }
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
+new file mode 100644
+index 00000000..55dede27
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeatures.kt
+@@ -0,0 +1,779 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.patchfeatures
++
++import android.app.Activity
 +import android.app.Dialog
 +import android.content.Context
 +import android.content.ContextWrapper
 +import android.content.Intent
 +import android.content.res.Configuration
++import android.os.Build
 +import android.os.Bundle
++import android.view.Display
 +import android.view.KeyEvent
 +import android.view.KeyboardShortcutGroup
 +import android.view.KeyboardShortcutInfo
@@ -2108,6 +2442,19 @@ index 00000000..3e995c8d
 +        intent: Intent,
 +    ): Boolean = false
 +
++    /** Handles a launcher/shortcut entry via [LauncherTrampolineActivity]. Returns `true` if the feature routed the launch. */
++    fun onLauncherEntry(activity: LauncherTrampolineActivity): Boolean = false
++
++    /**
++     * Handles an incoming external intent (e.g. cross-display web link or shortcut) before [IntentReceiverActivity]
++     * dispatches it. Returns `true` if handled.
++     */
++    fun onExternalIntent(
++        activity: Activity,
++        intent: Intent,
++        isPrivate: Boolean,
++    ): Boolean = false
++
 +    /** Attaches the UI and controller for a [SecondaryBrowserActivity], or returns `null` if unavailable. */
 +    fun createSecondaryWindow(
 +        activity: SecondaryBrowserActivity,
@@ -2319,6 +2666,17 @@ index 00000000..3e995c8d
 +            intent: Intent,
 +        ): Boolean = all.any { it.onHomeIntent(activity, intent) }
 +
++        /** Dispatches a launcher/shortcut entry via [LauncherTrampolineActivity] to optional features. */
++        fun launcherEntryHandled(activity: LauncherTrampolineActivity): Boolean =
++            all.any { it.onLauncherEntry(activity) }
++
++        /** Dispatches an external intent received by [IntentReceiverActivity] to optional features. */
++        fun externalIntentHandled(
++            activity: Activity,
++            intent: Intent,
++            isPrivate: Boolean,
++        ): Boolean = all.any { it.onExternalIntent(activity, intent, isPrivate) }
++
 +        /** Creates the controller hosting [activity], or returns `null` if no optional feature handles it. */
 +        fun createSecondaryWindow(
 +            activity: SecondaryBrowserActivity,
@@ -2422,6 +2780,17 @@ index 00000000..3e995c8d
 +        is ContextWrapper -> baseContext.findAppCompatActivity()
 +        else -> null
 +    }
++
++/** Returns the display ID currently hosting [this] activity, falling back to [Display.DEFAULT_DISPLAY]. */
++internal fun Activity.currentDisplayId(): Int {
++    val activeDisplay =
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            runCatching { display }.getOrNull()
++        } else {
++            null
++        } ?: @Suppress("DEPRECATION") runCatching { windowManager?.defaultDisplay }.getOrNull()
++    return activeDisplay?.displayId ?: Display.DEFAULT_DISPLAY
++}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/PatchFeaturesDialog.kt
 new file mode 100644
 index 00000000..2c1fdae5
