@@ -293,12 +293,15 @@ sono elencate in **Impostazioni → Informazioni su Firefox → Funzioni della p
   - Dal menu **⋮ → Nuova finestra**, dalla **scorciatoia sull'icona di Firefox** nel launcher (pressione prolungata →
     *Nuova finestra*), con **Ctrl+N** oppure aprendo Firefox su un secondo schermo, si apre una finestra secondaria
     indipendente con la propria tab strip, toolbar unificata (che rispetta la posizione in alto o in basso scelta in
-    Firefox), estensioni, **download**, **aggiunta/rimozione segnalibri**, **Trova nella pagina** (**Ctrl+F**) e
-    modalità desktop/mobile adattiva alle sue sole dimensioni.
+    Firefox), **barra degli indirizzi con i suggerimenti di Firefox** (motore di ricerca, cronologia, segnalibri,
+    schede aperte e link copiato negli appunti), estensioni, **download**, **aggiunta/rimozione segnalibri**, **Trova
+    nella pagina** (**Ctrl+F**) e modalità desktop/mobile adattiva alle sue sole dimensioni.
   - Dal menu **⋮** della finestra secondaria hai inoltre accesso rapido a **Segnalibri**, **Cronologia**,
     **Download**, **Estensioni** e **Impostazioni** nella finestra principale.
-  - Nel menu contestuale di ogni scheda (pressione lunga o tasto destro): **Sposta in nuova finestra** / **Sposta nella
-    finestra principale**; ogni finestra gestisce esclusivamente le proprie schede senza conflitti.
+  - Puoi spostare qualsiasi scheda tra la finestra principale e una finestra secondaria già aperta (o una nuova
+    finestra): su qualsiasi schermo (telefono, split-screen o DeX) dal menu **⋮** (**Sposta scheda nell'altra
+    finestra** / **Sposta in nuova finestra** / **Sposta nella finestra principale**) oppure dal menu contestuale di
+    ogni scheda nella tab strip; ogni finestra gestisce esclusivamente le proprie schede senza conflitti.
 
 ## Versione di Firefox
 

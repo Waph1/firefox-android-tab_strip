@@ -1,9 +1,9 @@
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
 new file mode 100644
-index 00000000..a68d7dd1
+index 00000000..01ea3fca
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindow.kt
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,326 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -72,6 +72,17 @@ index 00000000..a68d7dd1
 +    val tabIds: List<String> = emptyList(),
 +    val selectedTabId: String? = null,
 +    val isPrivateMode: Boolean = false,
++)
++
++/**
++ * Target secondary window entry shown when moving a tab to an existing window.
++ *
++ * @property windowId Unique identifier of the target secondary window.
++ * @property displayNumber 1-based user-facing window number (starting at 2 for secondary windows).
++ */
++internal data class MoveTabTargetWindow(
++    val windowId: String,
++    val displayNumber: Int,
 +)
 +
 +/**
@@ -198,6 +209,12 @@ index 00000000..a68d7dd1
 +        return primaryTabs.firstOrNull { isPrivate(it) == preferredPrivate } ?: primaryTabs.lastOrNull()
 +    }
 +
++    fun moveTargetWindows(excludedWindowId: String? = null): List<MoveTabTargetWindow> =
++        windows.keys
++            .mapIndexedNotNull { index, id ->
++                if (id == excludedWindowId) null else MoveTabTargetWindow(windowId = id, displayNumber = index + 2)
++            }
++
 +    private fun detachTabFromOwner(
 +        ownerId: String,
 +        tabId: String,
@@ -296,12 +313,29 @@ index 00000000..a68d7dd1
 +    val normalized = url?.trim()?.lowercase() ?: return false
 +    return normalized.startsWith("http://") || normalized.startsWith("https://")
 +}
++
++/**
++ * Computes the query sent to the secondary window's AwesomeBar.
++ *
++ * While the address bar still holds the unmodified URL of the currently open page (selected for quick replacement),
++ * returns an empty string so suggestions wait until the user types or edits.
++ */
++internal fun resolveSecondaryAwesomeBarQuery(
++    currentText: String,
++    initialDisplayUrl: String,
++    hasModified: Boolean,
++): String {
++    val trimmed = currentText.trim()
++    if (trimmed.isEmpty()) return ""
++    if (!hasModified && trimmed == initialDisplayUrl.trim()) return ""
++    return currentText
++}
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
 new file mode 100644
-index 00000000..4eefb514
+index 00000000..3819f8b6
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/MultiWindowFeature.kt
-@@ -0,0 +1,616 @@
+@@ -0,0 +1,770 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -314,10 +348,13 @@ index 00000000..4eefb514
 +import android.os.Bundle
 +import android.view.KeyEvent
 +import android.view.KeyboardShortcutInfo
++import android.widget.Toast
 +import androidx.annotation.VisibleForTesting
 +import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
 +import androidx.compose.runtime.getValue
 +import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
 +import androidx.compose.runtime.setValue
 +import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.res.painterResource
@@ -336,6 +373,7 @@ index 00000000..4eefb514
 +import mozilla.appservices.places.BookmarkRoot
 +import mozilla.components.browser.state.action.TabListAction
 +import mozilla.components.browser.state.selector.findTab
++import mozilla.components.browser.state.selector.selectedTab
 +import mozilla.components.compose.base.menu.MenuItem
 +import mozilla.components.compose.base.text.Text
 +import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
@@ -592,18 +630,63 @@ index 00000000..4eefb514
 +    override fun tabStripMenuItems(tab: TabStripMenuTab): List<MenuItem> {
 +        val inSecondary = isTabInAnotherWindow(tab.id)
 +        return if (inSecondary) {
-+            listOf(
-+                MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab_to_main)) {
-+                    moveTabToPrimaryWindow(tab.id)
-+                },
-+            )
++            val ownerId = ownerWindowOf(tab.id)
++            val ownerActivity = ownerId?.let { synchronized(lock) { secondaryActivities[it]?.get() } }
++            val ownerTabCount =
++                ownerId?.let { synchronized(lock) { registry.getWindow(it)?.tabIds?.size ?: 0 } } ?: 0
++            buildList {
++                add(
++                    MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab_to_main)) {
++                        moveTabToPrimaryWindow(tab.id)
++                    },
++                )
++                val otherTargets = liveMoveTargetWindows(excludedWindowId = ownerId)
++                if (ownerActivity != null) {
++                    for (target in otherTargets) {
++                        val label =
++                            if (otherTargets.size == 1) {
++                                Text.Resource(R.string.multi_window_move_tab_to_other)
++                            } else {
++                                Text.Resource(R.string.multi_window_move_tab_to_window, listOf(target.displayNumber))
++                            }
++                        add(
++                            MenuItem.TextItem(text = label) {
++                                moveTabToSecondaryWindow(ownerActivity, target.windowId, tab.id, tab.isPrivate)
++                            },
++                        )
++                    }
++                    if (ownerTabCount > 1) {
++                        add(
++                            MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab)) {
++                                moveTabToNewWindow(ownerActivity, tab.id, tab.isPrivate)
++                            },
++                        )
++                    }
++                }
++            }
 +        } else {
 +            val context = primaryActivityRef?.get() ?: return emptyList()
-+            listOf(
-+                MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab)) {
-+                    moveTabToNewWindow(context, tab.id, tab.isPrivate)
-+                },
-+            )
++            val targets = liveMoveTargetWindows(excludedWindowId = null)
++            buildList {
++                for (target in targets) {
++                    val label =
++                        if (targets.size == 1) {
++                            Text.Resource(R.string.multi_window_move_tab_to_other)
++                        } else {
++                            Text.Resource(R.string.multi_window_move_tab_to_window, listOf(target.displayNumber))
++                        }
++                    add(
++                        MenuItem.TextItem(text = label) {
++                            moveTabToSecondaryWindow(context, target.windowId, tab.id, tab.isPrivate)
++                        },
++                    )
++                }
++                add(
++                    MenuItem.TextItem(text = Text.Resource(R.string.multi_window_move_tab)) {
++                        moveTabToNewWindow(context, tab.id, tab.isPrivate)
++                    },
++                )
++            }
 +        }
 +    }
 +
@@ -612,7 +695,48 @@ index 00000000..4eefb514
 +        if (accessPoint != MenuAccessPoint.Browser && accessPoint != MenuAccessPoint.Home) return
 +        val context = LocalContext.current
 +        val dismissMenu = LocalDismissMainMenu.current
++        val isSecondaryWindow = context.findSecondaryBrowserActivity() != null
++        val windows by windowsFlow.collectAsState()
++        val targets = remember(windows) { liveMoveTargetWindows(excludedWindowId = null) }
++
 +        MenuGroup {
++            if (!isSecondaryWindow && accessPoint == MenuAccessPoint.Browser) {
++                val activePrimaryTab =
++                    runCatching { context.components.core.store.state.selectedTab }
++                        .getOrNull()
++                        ?.takeUnless { isTabInAnotherWindow(it.id) }
++                if (activePrimaryTab != null) {
++                    for (target in targets) {
++                        val label =
++                            if (targets.size == 1) {
++                                stringResource(R.string.multi_window_move_tab_to_other)
++                            } else {
++                                stringResource(R.string.multi_window_move_tab_to_window, target.displayNumber)
++                            }
++                        MainMenuItem(
++                            label = label,
++                            beforeIconPainter = painterResource(iconsR.drawable.mozac_ic_sync_tabs_24),
++                            onClick = {
++                                dismissMenu()
++                                moveTabToSecondaryWindow(
++                                    context = context,
++                                    targetWindowId = target.windowId,
++                                    tabId = activePrimaryTab.id,
++                                    isPrivate = activePrimaryTab.content.private,
++                                )
++                            },
++                        )
++                    }
++                    MainMenuItem(
++                        label = stringResource(R.string.multi_window_move_tab),
++                        beforeIconPainter = painterResource(iconsR.drawable.mozac_ic_external_link_24),
++                        onClick = {
++                            dismissMenu()
++                            moveTabToNewWindow(context, activePrimaryTab.id, activePrimaryTab.content.private)
++                        },
++                    )
++                }
++            }
 +            MainMenuItem(
 +                label = stringResource(R.string.multi_window_new_window),
 +                beforeIconPainter = painterResource(iconsR.drawable.mozac_ic_external_link_24),
@@ -643,6 +767,28 @@ index 00000000..4eefb514
 +                KeyEvent.META_CTRL_ON,
 +            ),
 +        )
++
++    internal fun liveMoveTargetWindows(excludedWindowId: String? = null): List<MoveTabTargetWindow> =
++        synchronized(lock) {
++            registry.moveTargetWindows(excludedWindowId).filter { target ->
++                val activity = secondaryActivities[target.windowId]?.get()
++                activity != null && !activity.isFinishing && !activity.isDestroyed
++            }
++        }
++
++    internal fun focusPrimaryWindow(context: Context? = null) {
++        val home = primaryActivityRef?.get() ?: return
++        if (home.isFinishing || home.isDestroyed) return
++        val anchor = context ?: home
++        val bringToFront =
++            Intent(anchor, HomeActivity::class.java).apply {
++                addFlags(
++                    Intent.FLAG_ACTIVITY_NEW_TASK or
++                        Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
++                )
++            }
++        anchor.startActivity(bringToFront)
++    }
 +
 +    internal fun openNewWindow(
 +        context: Context,
@@ -681,6 +827,54 @@ index 00000000..4eefb514
 +        openNewWindow(context, initialTabId = tabId, isPrivate = isPrivate)
 +    }
 +
++    internal fun moveTabToSecondaryWindow(
++        context: Context,
++        targetWindowId: String,
++        tabId: String,
++        isPrivate: Boolean,
++    ) {
++        val components = runCatching { context.components }.getOrNull() ?: return
++        val store = components.core.store
++        val previousOwnerId = ownerWindowOf(tabId)
++        if (previousOwnerId == targetWindowId) return
++
++        val targetActivity = synchronized(lock) { secondaryActivities[targetWindowId]?.get() }
++        if (targetActivity == null || targetActivity.isFinishing || targetActivity.isDestroyed) {
++            moveTabToNewWindow(context, tabId, isPrivate)
++            return
++        }
++
++        val wasSelectedInPrimary = previousOwnerId == null && store.state.selectedTabId == tabId
++        if (wasSelectedInPrimary) {
++            switchPrimarySelectionAwayFrom(context, tabId, isPrivate)
++        }
++
++        val completeTransfer = {
++            claimTab(targetWindowId, tabId, select = true, isPrivate = isPrivate)
++            if (previousOwnerId != null) {
++                val remainingInPrevious = synchronized(lock) { registry.getWindow(previousOwnerId)?.tabIds.orEmpty() }
++                if (remainingInPrevious.isEmpty()) {
++                    synchronized(lock) { secondaryActivities[previousOwnerId]?.get() }?.finish()
++                }
++            }
++            Toast.makeText(
++                context.applicationContext,
++                R.string.multi_window_tab_moved,
++                Toast.LENGTH_SHORT,
++            ).show()
++        }
++
++        if (wasSelectedInPrimary) {
++            targetActivity.window.decorView.post {
++                if (!targetActivity.isFinishing && !targetActivity.isDestroyed) {
++                    completeTransfer()
++                }
++            }
++        } else {
++            completeTransfer()
++        }
++    }
++
 +    internal fun moveTabToPrimaryWindow(tabId: String) {
 +        val ownerId = ownerWindowOf(tabId) ?: return
 +        val ownerActivity = synchronized(lock) { secondaryActivities[ownerId]?.get() }
@@ -689,24 +883,18 @@ index 00000000..4eefb514
 +        val components = runCatching { appContext.components }.getOrNull() ?: return
 +
 +        releaseTabToPrimary(tabId)
-+        components.useCases.tabsUseCases.selectTab(tabId)
-+
 +        val remainingInSecondary = synchronized(lock) { registry.getWindow(ownerId)?.tabIds.orEmpty() }
-+        if (remainingInSecondary.isEmpty()) {
-+            ownerActivity?.finish()
-+        }
-+
-+        primaryActivityRef?.get()?.let { home ->
-+            if (!home.isFinishing && !home.isDestroyed) {
-+                val bringToFront =
-+                    Intent(home, HomeActivity::class.java).apply {
-+                        addFlags(
-+                            Intent.FLAG_ACTIVITY_NEW_TASK or
-+                                Intent.FLAG_ACTIVITY_REORDER_TO_FRONT,
-+                        )
-+                    }
-+                home.startActivity(bringToFront)
++        val completeTransfer = {
++            components.useCases.tabsUseCases.selectTab(tabId)
++            if (remainingInSecondary.isEmpty()) {
++                ownerActivity?.finish()
 +            }
++            focusPrimaryWindow(ownerActivity ?: primaryActivityRef?.get())
++        }
++        if (ownerActivity != null && !ownerActivity.isFinishing && !ownerActivity.isDestroyed) {
++            ownerActivity.window.decorView.post { completeTransfer() }
++        } else {
++            completeTransfer()
 +        }
 +    }
 +
@@ -920,10 +1108,10 @@ index 00000000..4eefb514
 +    }
 diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
 new file mode 100644
-index 00000000..4262f418
+index 00000000..d38f7f77
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/patchfeatures/SecondaryBrowserContent.kt
-@@ -0,0 +1,1972 @@
+@@ -0,0 +1,2361 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -932,6 +1120,7 @@ index 00000000..4262f418
 +
 +import android.content.Intent
 +import android.content.res.Configuration
++import android.net.Uri
 +import android.os.Bundle
 +import android.view.KeyEvent
 +import android.view.ViewGroup
@@ -942,6 +1131,7 @@ index 00000000..4262f418
 +import androidx.compose.foundation.border
 +import androidx.compose.foundation.clickable
 +import androidx.compose.foundation.combinedClickable
++import androidx.compose.foundation.interaction.MutableInteractionSource
 +import androidx.compose.foundation.layout.Arrangement
 +import androidx.compose.foundation.layout.Box
 +import androidx.compose.foundation.layout.Column
@@ -996,6 +1186,7 @@ index 00000000..4262f418
 +import androidx.compose.ui.graphics.Color
 +import androidx.compose.ui.graphics.SolidColor
 +import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 +import androidx.compose.ui.res.painterResource
 +import androidx.compose.ui.res.stringResource
 +import androidx.compose.ui.text.TextRange
@@ -1020,10 +1211,15 @@ index 00000000..4262f418
 +import kotlinx.coroutines.withContext
 +import mozilla.components.browser.state.action.ContentAction
 +import mozilla.components.browser.state.action.EngineAction
++import mozilla.components.browser.state.search.DefaultSearchEngineProvider
++import mozilla.components.browser.state.search.SearchEngine
 +import mozilla.components.browser.state.selector.findTab
 +import mozilla.components.browser.state.state.TabSessionState
 +import mozilla.components.browser.state.state.selectedOrDefaultSearchEngine
 +import mozilla.components.compose.base.theme.Theme
++import mozilla.components.compose.browser.awesomebar.AwesomeBar
++import mozilla.components.compose.browser.awesomebar.AwesomeBarDefaults
++import mozilla.components.compose.browser.awesomebar.AwesomeBarOrientation
 +import mozilla.components.compose.browser.toolbar.concept.Action
 +import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction
 +import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.BrowserToolbarEvent
@@ -1031,16 +1227,27 @@ index 00000000..4262f418
 +import mozilla.components.compose.browser.toolbar.store.BrowserToolbarInteraction.CombinedEventAndMenu
 +import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuButton
 +import mozilla.components.compose.browser.toolbar.store.BrowserToolbarMenuItem.BrowserToolbarMenuDivider
++import mozilla.components.concept.awesomebar.AwesomeBar as ConceptAwesomeBar
 +import mozilla.components.concept.engine.EngineSession
++import mozilla.components.concept.engine.EngineSession.LoadUrlFlags
 +import mozilla.components.concept.engine.EngineView
 +import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
 +import mozilla.components.concept.engine.window.WindowRequest
++import mozilla.components.feature.awesomebar.provider.BookmarksStorageSuggestionProvider
++import mozilla.components.feature.awesomebar.provider.HistoryStorageSuggestionProvider
++import mozilla.components.feature.awesomebar.provider.SearchActionProvider
++import mozilla.components.feature.awesomebar.provider.SearchSuggestionProvider
++import mozilla.components.feature.awesomebar.provider.SessionSuggestionProvider
 +import mozilla.components.feature.downloads.DownloadsFeature
 +import mozilla.components.feature.downloads.manager.FetchDownloadManager
 +import mozilla.components.feature.prompts.PromptFeature
++import mozilla.components.feature.search.SearchUseCases
 +import mozilla.components.feature.search.ext.buildSearchUrl
 +import mozilla.components.feature.session.FullScreenFeature
++import mozilla.components.feature.session.SessionUseCases
++import mozilla.components.feature.tabs.TabsUseCases
 +import mozilla.components.support.ktx.android.content.share
++import mozilla.components.support.ktx.util.URLStringUtils
 +import mozilla.components.support.utils.DefaultDownloadFileUtils
 +import mozilla.components.support.webextensions.WebExtensionPopupObserver
 +import mozilla.components.ui.icons.R as iconsR
@@ -1059,12 +1266,21 @@ index 00000000..4262f418
 +import org.mozilla.fenix.compose.Favicon
 +import org.mozilla.fenix.downloads.DownloadService
 +import org.mozilla.fenix.ext.components
++import org.mozilla.fenix.search.awesomebar.DefaultSuggestionIconProvider
++import org.mozilla.fenix.search.awesomebar.DefaultSuggestionsStringsProvider
 +import org.mozilla.fenix.settings.downloads.DownloadLocationManager
 +import org.mozilla.fenix.theme.FirefoxTheme
 +
 +private const val REQUEST_CODE_PROMPT_PERMISSIONS = 2101
 +private const val REQUEST_CODE_DOWNLOAD_PERMISSIONS = 2102
 +private const val ACTION_ICON_SIZE_DP = 24
++private val URL_SUGGESTION_FLAGS =
++    setOf(
++        ConceptAwesomeBar.Suggestion.Flag.BOOKMARK,
++        ConceptAwesomeBar.Suggestion.Flag.HISTORY,
++        ConceptAwesomeBar.Suggestion.Flag.OPEN_TAB,
++        ConceptAwesomeBar.Suggestion.Flag.SYNC_TAB,
++    )
 +
 +/**
 + * Controller and Compose UI for an independent [SecondaryBrowserActivity] window.
@@ -1100,6 +1316,8 @@ index 00000000..4262f418
 +            ),
 +        )
 +    private val isFullScreenFlow = MutableStateFlow(false)
++    private val isEditingAddressFlow = MutableStateFlow(false)
++    private val clipboardHasUrlFlow = MutableStateFlow(false)
 +    private val addressBarFocusCounter = MutableStateFlow(0)
 +    private val showFindInPageFlow = MutableStateFlow(false)
 +    private val findQueryFlow = MutableStateFlow("")
@@ -1137,6 +1355,10 @@ index 00000000..4262f418
 +    private val backCallback =
 +        object : OnBackPressedCallback(true) {
 +            override fun handleOnBackPressed() {
++                if (isEditingAddressFlow.value) {
++                    stopEditingAddress()
++                    return
++                }
 +                if (showFindInPageFlow.value) {
 +                    closeFindInPage()
 +                    return
@@ -1174,6 +1396,8 @@ index 00000000..4262f418
 +                engineView = engineView,
 +                isLargeWindowFlow = isLargeWindowFlow,
 +                isFullScreenFlow = isFullScreenFlow,
++                isEditingAddressFlow = isEditingAddressFlow,
++                clipboardHasUrlFlow = clipboardHasUrlFlow,
 +                addressBarFocusCounterFlow = addressBarFocusCounter,
 +                showFindInPageFlow = showFindInPageFlow,
 +                findQueryFlow = findQueryFlow,
@@ -1220,6 +1444,12 @@ index 00000000..4262f418
 +
 +    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
 +        if (event.action != KeyEvent.ACTION_DOWN) return false
++        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && isEditingAddressFlow.value) {
++            if (event.repeatCount == 0) {
++                stopEditingAddress()
++            }
++            return true
++        }
 +        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && showFindInPageFlow.value) {
 +            if (event.repeatCount == 0) {
 +                closeFindInPage()
@@ -1258,6 +1488,7 @@ index 00000000..4262f418
 +            }
 +            ctrl && !shift && event.keyCode == KeyEvent.KEYCODE_L -> {
 +                if (event.repeatCount == 0) {
++                    startEditingAddress()
 +                    addressBarFocusCounter.value += 1
 +                }
 +                true
@@ -1368,18 +1599,184 @@ index 00000000..4262f418
 +        }
 +    }
 +
-+    internal fun submitAddress(rawInput: String) {
++    internal fun startEditingAddress() {
++        isEditingAddressFlow.value = true
++        clipboardHasUrlFlow.value =
++            components.settings.shouldShowClipboardSuggestions &&
++            runCatching { components.clipboardHandler.containsURL() }.getOrDefault(false)
++    }
++
++    internal fun stopEditingAddress() {
++        isEditingAddressFlow.value = false
++    }
++
++    internal fun loadClipboardUrl() {
++        stopEditingAddress()
++        val clipboardUrl =
++            runCatching { components.clipboardHandler.extractURL() }
++                .getOrNull()
++                ?.takeIf { it.isNotBlank() }
++                ?: return
++        submitAddress(clipboardUrl)
++    }
++
++    internal fun loadUrlInActiveTab(
++        url: String,
++        flags: LoadUrlFlags = LoadUrlFlags.none(),
++        additionalHeaders: Map<String, String>? = null,
++        originalInput: String? = null,
++    ) {
 +        val activeTab = currentActiveTab()
++        if (activeTab == null) {
++            openTabInWindow(url = url, isPrivate = currentWindowState()?.isPrivateMode == true)
++        } else {
++            sessionUseCases.loadUrl(
++                url = url,
++                sessionId = activeTab.id,
++                flags = flags,
++                additionalHeaders = additionalHeaders,
++                originalInput = originalInput,
++            )
++        }
++    }
++
++    internal fun searchInActiveTab(
++        searchTerms: String,
++        searchEngine: SearchEngine? = null,
++    ) {
++        val engine = searchEngine ?: store.state.search.selectedOrDefaultSearchEngine
++        val resolvedUrl =
++            engine?.buildSearchUrl(searchTerms)
++                ?: "https://duckduckgo.com/?q=${Uri.encode(searchTerms)}"
++        loadUrlInActiveTab(url = resolvedUrl)
++    }
++
++    internal fun switchToSuggestedTab(tabId: String) {
++        val owner = MultiWindowFeature.ownerWindowOf(tabId)
++        when {
++            owner == windowId -> selectTabInWindow(tabId)
++            owner == null -> {
++                tabsUseCases.selectTab(tabId)
++                MultiWindowFeature.focusPrimaryWindow(activity)
++            }
++            else -> MultiWindowFeature.selectTab(owner, tabId)
++        }
++    }
++
++    internal fun buildSuggestionProviders(isPrivateMode: Boolean): List<ConceptAwesomeBar.SuggestionProvider> {
++        val loadUrlUseCase =
++            object : SessionUseCases.LoadUrlUseCase {
++                override fun invoke(
++                    url: String,
++                    flags: LoadUrlFlags,
++                    additionalHeaders: Map<String, String>?,
++                    originalInput: String?,
++                ) {
++                    loadUrlInActiveTab(
++                        url = url,
++                        flags = flags,
++                        additionalHeaders = additionalHeaders,
++                        originalInput = originalInput,
++                    )
++                }
++            }
++        val searchUseCase =
++            object : SearchUseCases.SearchUseCase {
++                override fun invoke(
++                    searchTerms: String,
++                    searchEngine: SearchEngine?,
++                    parentSessionId: String?,
++                ) {
++                    searchInActiveTab(searchTerms = searchTerms, searchEngine = searchEngine)
++                }
++            }
++        val selectTabUseCase =
++            object : TabsUseCases.SelectTabUseCase {
++                override fun invoke(tabId: String) {
++                    switchToSuggestedTab(tabId)
++                }
++            }
++
++        val iconProvider = DefaultSuggestionIconProvider(activity)
++        val stringsProvider = DefaultSuggestionsStringsProvider(activity, DefaultSearchEngineProvider(store))
++        val engineForSpeculativeConnects = if (isPrivateMode) null else components.core.engine
++        val settings = components.settings
++
++        return buildList {
++            add(
++                SearchActionProvider(
++                    store = store,
++                    searchUseCase = searchUseCase,
++                    icon = iconProvider.getSearchIconBitmap(),
++                    showDescription = false,
++                    suggestionsHeader = stringsProvider.forSearchEngineSuggestion(),
++                ),
++            )
++            if (settings.shouldShowSearchSuggestions && (!isPrivateMode || settings.shouldShowSearchSuggestionsInPrivate)) {
++                add(
++                    SearchSuggestionProvider(
++                        store = store,
++                        searchUseCase = searchUseCase,
++                        fetchClient = components.core.client,
++                        limit = 5,
++                        mode = SearchSuggestionProvider.Mode.MULTIPLE_SUGGESTIONS,
++                        engine = engineForSpeculativeConnects,
++                        icon = iconProvider.getSearchIconBitmap(),
++                        showDescription = false,
++                        filterExactMatch = true,
++                        private = isPrivateMode,
++                        suggestionsHeader = stringsProvider.forSearchEngineSuggestion(),
++                    ),
++                )
++            }
++            if (settings.shouldShowHistorySuggestions) {
++                add(
++                    HistoryStorageSuggestionProvider(
++                        historyStorage = components.core.historyStorage,
++                        loadUrlUseCase = loadUrlUseCase,
++                        icons = components.core.icons,
++                        engine = engineForSpeculativeConnects,
++                        showEditSuggestion = true,
++                        suggestionsHeader = stringsProvider.firefoxSuggestHeader,
++                    ),
++                )
++            }
++            if (settings.shouldShowBookmarkSuggestions) {
++                add(
++                    BookmarksStorageSuggestionProvider(
++                        bookmarksStorage = components.core.bookmarksStorage,
++                        loadUrlUseCase = loadUrlUseCase,
++                        icons = components.core.icons,
++                        indicatorIcon = iconProvider.getBookmarkIconDrawable(),
++                        engine = engineForSpeculativeConnects,
++                        showEditSuggestion = true,
++                        suggestionsHeader = stringsProvider.firefoxSuggestHeader,
++                    ),
++                )
++            }
++            if (!isPrivateMode) {
++                add(
++                    SessionSuggestionProvider(
++                        store = store,
++                        selectTabUseCase = selectTabUseCase,
++                        icons = components.core.icons,
++                        indicatorIcon = iconProvider.getLocalTabIconDrawable(),
++                        excludeSelectedSession = false,
++                        suggestionsHeader = stringsProvider.firefoxSuggestHeader,
++                        switchToTabDescription = stringsProvider.getSwitchToTabDescriptionString(),
++                    ),
++                )
++            }
++        }
++    }
++
++    internal fun submitAddress(rawInput: String) {
 +        val resolvedUrl =
 +            resolveAddressInput(rawInput) { query ->
 +                store.state.search.selectedOrDefaultSearchEngine?.buildSearchUrl(query)
-+                    ?: "https://duckduckgo.com/?q=$query"
++                    ?: "https://duckduckgo.com/?q=${Uri.encode(query)}"
 +            }
-+        if (activeTab == null) {
-+            openTabInWindow(url = resolvedUrl, isPrivate = currentWindowState()?.isPrivateMode == true)
-+        } else {
-+            sessionUseCases.loadUrl(url = resolvedUrl, sessionId = activeTab.id)
-+        }
++        loadUrlInActiveTab(url = resolvedUrl)
 +    }
 +
 +    internal fun reloadOrStop() {
@@ -1741,6 +2138,8 @@ index 00000000..4262f418
 +    engineView: EngineView,
 +    isLargeWindowFlow: kotlinx.coroutines.flow.Flow<Boolean>,
 +    isFullScreenFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
++    isEditingAddressFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
++    clipboardHasUrlFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
 +    addressBarFocusCounterFlow: kotlinx.coroutines.flow.StateFlow<Int>,
 +    showFindInPageFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
 +    findQueryFlow: kotlinx.coroutines.flow.StateFlow<String>,
@@ -1752,6 +2151,8 @@ index 00000000..4262f418
 +    val browserState by activity.components.core.store.stateFlow.collectAsState()
 +    val isLargeWindow by isLargeWindowFlow.collectAsState(initial = false)
 +    val isFullScreen by isFullScreenFlow.collectAsState()
++    val isEditingAddress by isEditingAddressFlow.collectAsState()
++    val clipboardHasUrl by clipboardHasUrlFlow.collectAsState()
 +    val focusCounter by addressBarFocusCounterFlow.collectAsState()
 +    val showFindInPage by showFindInPageFlow.collectAsState()
 +    val findQuery by findQueryFlow.collectAsState()
@@ -1759,6 +2160,7 @@ index 00000000..4262f418
 +    val isCurrentTabBookmarked by isCurrentTabBookmarkedFlow.collectAsState()
 +    val snackbarMessage by snackbarMessageFlow.collectAsState()
 +    val snackbarHostState = remember { SnackbarHostState() }
++    val keyboardController = LocalSoftwareKeyboardController.current
 +    val useBottomToolbar = activity.components.settings.shouldUseBottomToolbar
 +
 +    LaunchedEffect(snackbarMessage) {
@@ -1779,6 +2181,36 @@ index 00000000..4262f418
 +        }
 +    val isPrivateMode = activeTab?.content?.private ?: (windowState?.isPrivateMode == true)
 +    val canBookmark = isBookmarkableUrl(activeTab?.content?.url)
++    val currentUrl = activeTab?.content?.url.orEmpty()
++    val displayUrl = if (currentUrl == ABOUT_HOME_URL) "" else currentUrl
++
++    var addressInput by remember(displayUrl) { mutableStateOf(TextFieldValue(displayUrl)) }
++    var hasModifiedAddress by remember(displayUrl) { mutableStateOf(false) }
++
++    LaunchedEffect(activeTab?.id) {
++        if (isEditingAddressFlow.value) {
++            controller.stopEditingAddress()
++        }
++    }
++    LaunchedEffect(focusCounter) {
++        if (focusCounter > 0) {
++            controller.startEditingAddress()
++            hasModifiedAddress = false
++            addressInput = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
++        }
++    }
++
++    val awesomeBarQuery =
++        resolveSecondaryAwesomeBarQuery(
++            currentText = addressInput.text,
++            initialDisplayUrl = displayUrl,
++            hasModified = hasModifiedAddress,
++        )
++    val suggestionProviders = remember(isPrivateMode) { controller.buildSuggestionProviders(isPrivateMode) }
++    val otherTargets =
++        remember(windowsMap, controller.windowId) {
++            MultiWindowFeature.liveMoveTargetWindows(excludedWindowId = controller.windowId)
++        }
 +
 +    var showTabsSheet by remember { mutableStateOf(false) }
 +    var showMenu by remember { mutableStateOf(false) }
@@ -1871,6 +2303,8 @@ index 00000000..4262f418
 +                        isPrivateMode = isPrivateMode,
 +                        canBookmark = canBookmark,
 +                        isBookmarked = isCurrentTabBookmarked,
++                        isEditing = isEditingAddress,
++                        addressInput = addressInput,
 +                        focusTrigger = focusCounter,
 +                        patchActions = patchToolbarActions,
 +                        showMenu = showMenu,
@@ -1879,7 +2313,30 @@ index 00000000..4262f418
 +                        onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
 +                        onReloadOrStop = { controller.reloadOrStop() },
 +                        onToggleBookmark = { controller.toggleBookmark() },
-+                        onSubmitAddress = { controller.submitAddress(it) },
++                        onStartEditing = {
++                            controller.startEditingAddress()
++                            hasModifiedAddress = false
++                            addressInput = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
++                        },
++                        onAddressChange = { nextValue ->
++                            if (nextValue.text != addressInput.text) {
++                                hasModifiedAddress = true
++                            }
++                            addressInput = nextValue
++                        },
++                        onClearAddress = {
++                            hasModifiedAddress = true
++                            addressInput = TextFieldValue("")
++                        },
++                        onStopEditing = {
++                            controller.stopEditingAddress()
++                            keyboardController?.hide()
++                        },
++                        onSubmitAddress = {
++                            controller.stopEditingAddress()
++                            keyboardController?.hide()
++                            controller.submitAddress(addressInput.text)
++                        },
 +                        onOpenTabSwitcher = { showTabsSheet = true },
 +                        onPatchToolbarEvent = { event -> PatchFeatureHooks.toolbarEventHandled(activity, event) },
 +                        menuContent = {
@@ -1891,6 +2348,7 @@ index 00000000..4262f418
 +                                isPrivateMode = isPrivateMode,
 +                                canBookmark = canBookmark,
 +                                isBookmarked = isCurrentTabBookmarked,
++                                otherTargets = otherTargets,
 +                                onBack = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goBack(it) } },
 +                                onForward = { activeTab?.id?.let { activity.components.useCases.sessionUseCases.goForward(it) } },
 +                                onReloadOrStop = { controller.reloadOrStop() },
@@ -1906,6 +2364,16 @@ index 00000000..4262f418
 +                                },
 +                                onMoveToMainWindow = {
 +                                    activeTab?.id?.let { MultiWindowFeature.moveTabToPrimaryWindow(it) }
++                                },
++                                onMoveToTargetWindow = { targetWindowId ->
++                                    activeTab?.let { tab ->
++                                        MultiWindowFeature.moveTabToSecondaryWindow(
++                                            context = activity,
++                                            targetWindowId = targetWindowId,
++                                            tabId = tab.id,
++                                            isPrivate = tab.content.private,
++                                        )
++                                    }
 +                                },
 +                                onOpenMainDestination = { dest ->
 +                                    MultiWindowFeature.openMainWindowDestination(activity, dest)
@@ -1941,6 +2409,99 @@ index 00000000..4262f418
 +                            }
 +                        },
 +                    )
++                    if (!isFullScreen && isEditingAddress) {
++                        Column(
++                            modifier =
++                                Modifier
++                                    .fillMaxSize()
++                                    .background(
++                                        if (awesomeBarQuery.isNotBlank()) {
++                                            MaterialTheme.colorScheme.surface
++                                        } else {
++                                            Color.Black.copy(alpha = 0.35f)
++                                        },
++                                    )
++                                    .then(
++                                        if (awesomeBarQuery.isBlank()) {
++                                            Modifier.clickable(
++                                                interactionSource = remember { MutableInteractionSource() },
++                                                indication = null,
++                                            ) {
++                                                controller.stopEditingAddress()
++                                                keyboardController?.hide()
++                                            }
++                                        } else {
++                                            Modifier
++                                        },
++                                    ),
++                            verticalArrangement = if (toolbarAtBottom) Arrangement.Bottom else Arrangement.Top,
++                        ) {
++                            if (awesomeBarQuery.isBlank() && clipboardHasUrl) {
++                                Surface(
++                                    modifier =
++                                        Modifier
++                                            .fillMaxWidth()
++                                            .clickable {
++                                                keyboardController?.hide()
++                                                controller.loadClipboardUrl()
++                                            },
++                                    color = MaterialTheme.colorScheme.surface,
++                                    tonalElevation = 2.dp,
++                                ) {
++                                    Row(
++                                        modifier =
++                                            Modifier
++                                                .fillMaxWidth()
++                                                .padding(horizontal = 16.dp, vertical = 14.dp),
++                                        verticalAlignment = Alignment.CenterVertically,
++                                    ) {
++                                        Icon(
++                                            painter = painterResource(iconsR.drawable.mozac_ic_link_24),
++                                            contentDescription = null,
++                                            tint = MaterialTheme.colorScheme.primary,
++                                        )
++                                        Spacer(modifier = Modifier.width(12.dp))
++                                        Text(
++                                            text = stringResource(R.string.multi_window_clipboard_link),
++                                            style = MaterialTheme.typography.bodyLarge,
++                                            color = MaterialTheme.colorScheme.onSurface,
++                                        )
++                                    }
++                                }
++                            } else if (awesomeBarQuery.isNotBlank()) {
++                                AwesomeBar(
++                                    text = awesomeBarQuery,
++                                    colors = AwesomeBarDefaults.colors(background = MaterialTheme.colorScheme.surface),
++                                    providers = suggestionProviders,
++                                    orientation =
++                                        if (toolbarAtBottom) {
++                                            AwesomeBarOrientation.BOTTOM
++                                        } else {
++                                            AwesomeBarOrientation.TOP
++                                        },
++                                    onSuggestionClicked = { suggestion ->
++                                        controller.stopEditingAddress()
++                                        keyboardController?.hide()
++                                        suggestion.onSuggestionClicked?.invoke()
++                                    },
++                                    onAutoComplete = { suggestion ->
++                                        suggestion.editSuggestion?.let { edited ->
++                                            val nextText =
++                                                if (suggestion.flags.any { it in URL_SUGGESTION_FLAGS }) {
++                                                    URLStringUtils.toLosslessEditableUrl(edited)
++                                                } else {
++                                                    edited
++                                                }
++                                            hasModifiedAddress = true
++                                            addressInput = TextFieldValue(nextText, TextRange(nextText.length))
++                                        }
++                                    },
++                                    onRemoveClicked = {},
++                                    onScroll = { keyboardController?.hide() },
++                                )
++                            }
++                        }
++                    }
 +                    SnackbarHost(
 +                        hostState = snackbarHostState,
 +                        modifier = Modifier.align(Alignment.BottomCenter),
@@ -2003,6 +2564,8 @@ index 00000000..4262f418
 +    isPrivateMode: Boolean,
 +    canBookmark: Boolean,
 +    isBookmarked: Boolean,
++    isEditing: Boolean,
++    addressInput: TextFieldValue,
 +    focusTrigger: Int,
 +    patchActions: List<Action>,
 +    showMenu: Boolean,
@@ -2011,23 +2574,21 @@ index 00000000..4262f418
 +    onForward: () -> Unit,
 +    onReloadOrStop: () -> Unit,
 +    onToggleBookmark: () -> Unit,
-+    onSubmitAddress: (String) -> Unit,
++    onStartEditing: () -> Unit,
++    onAddressChange: (TextFieldValue) -> Unit,
++    onClearAddress: () -> Unit,
++    onStopEditing: () -> Unit,
++    onSubmitAddress: () -> Unit,
 +    onOpenTabSwitcher: () -> Unit,
 +    onPatchToolbarEvent: (PatchToolbarEvent) -> Unit,
 +    menuContent: @Composable () -> Unit,
 +) {
 +    val currentUrl = activeTab?.content?.url.orEmpty()
 +    val displayUrl = if (currentUrl == ABOUT_HOME_URL) "" else currentUrl
-+    var isEditing by remember { mutableStateOf(false) }
-+    var textValue by remember(displayUrl) {
-+        mutableStateOf(TextFieldValue(displayUrl))
-+    }
 +    val focusRequester = remember { FocusRequester() }
 +
-+    LaunchedEffect(focusTrigger) {
-+        if (focusTrigger > 0) {
-+            isEditing = true
-+            textValue = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
++    LaunchedEffect(isEditing, focusTrigger) {
++        if (isEditing) {
 +            runCatching { focusRequester.requestFocus() }
 +        }
 +    }
@@ -2077,10 +2638,7 @@ index 00000000..4262f418
 +                    modifier =
 +                        Modifier
 +                            .fillMaxSize()
-+                            .clickable(enabled = !isEditing) {
-+                                isEditing = true
-+                                textValue = TextFieldValue(displayUrl, TextRange(0, displayUrl.length))
-+                            }
++                            .clickable(enabled = !isEditing) { onStartEditing() }
 +                            .padding(horizontal = 12.dp),
 +                    verticalAlignment = Alignment.CenterVertically,
 +                ) {
@@ -2104,8 +2662,8 @@ index 00000000..4262f418
 +                                runCatching { focusRequester.requestFocus() }
 +                            }
 +                            BasicTextField(
-+                                value = textValue,
-+                                onValueChange = { textValue = it },
++                                value = addressInput,
++                                onValueChange = onAddressChange,
 +                                modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
 +                                singleLine = true,
 +                                textStyle =
@@ -2116,10 +2674,7 @@ index 00000000..4262f418
 +                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
 +                                keyboardActions =
 +                                    KeyboardActions(
-+                                        onGo = {
-+                                            isEditing = false
-+                                            onSubmitAddress(textValue.text)
-+                                        },
++                                        onGo = { onSubmitAddress() },
 +                                    ),
 +                            )
 +                        } else {
@@ -2137,9 +2692,9 @@ index 00000000..4262f418
 +                            )
 +                        }
 +                    }
-+                    if (isEditing && textValue.text.isNotEmpty()) {
++                    if (isEditing && addressInput.text.isNotEmpty()) {
 +                        IconButton(
-+                            onClick = { textValue = TextFieldValue("") },
++                            onClick = onClearAddress,
 +                            modifier = Modifier.size(28.dp),
 +                        ) {
 +                            Icon(
@@ -2207,7 +2762,7 @@ index 00000000..4262f418
 +                    menuContent()
 +                }
 +            } else {
-+                TextButton(onClick = { isEditing = false }) {
++                TextButton(onClick = onStopEditing) {
 +                    Text(stringResource(android.R.string.cancel))
 +                }
 +            }
@@ -2516,6 +3071,7 @@ index 00000000..4262f418
 +    isPrivateMode: Boolean,
 +    canBookmark: Boolean,
 +    isBookmarked: Boolean,
++    otherTargets: List<MoveTabTargetWindow>,
 +    onBack: () -> Unit,
 +    onForward: () -> Unit,
 +    onReloadOrStop: () -> Unit,
@@ -2526,6 +3082,7 @@ index 00000000..4262f418
 +    onToggleDesktopSite: () -> Unit,
 +    onShare: () -> Unit,
 +    onMoveToMainWindow: () -> Unit,
++    onMoveToTargetWindow: (String) -> Unit,
 +    onOpenMainDestination: (String) -> Unit,
 +    onCloseWindow: () -> Unit,
 +) {
@@ -2743,6 +3300,26 @@ index 00000000..4262f418
 +                    onMoveToMainWindow()
 +                },
 +            )
++            for (target in otherTargets) {
++                DropdownMenuItem(
++                    text = {
++                        Text(
++                            if (otherTargets.size == 1) {
++                                stringResource(R.string.multi_window_move_tab_to_other)
++                            } else {
++                                stringResource(R.string.multi_window_move_tab_to_window, target.displayNumber)
++                            },
++                        )
++                    },
++                    leadingIcon = {
++                        Icon(painterResource(iconsR.drawable.mozac_ic_sync_tabs_24), contentDescription = null)
++                    },
++                    onClick = {
++                        onDismiss()
++                        onMoveToTargetWindow(target.windowId)
++                    },
++                )
++            }
 +        }
 +        HorizontalDivider()
 +        DropdownMenuItem(
@@ -2898,10 +3475,10 @@ index 00000000..4262f418
 +}
 diff --git a/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
 new file mode 100644
-index 00000000..f3027bf0
+index 00000000..e42596ab
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values-it/multi_window_strings.xml
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,25 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2910,6 +3487,10 @@ index 00000000..f3027bf0
 +    <string name="multi_window_new_window">Nuova finestra</string>
 +    <string name="multi_window_move_tab">Sposta in nuova finestra</string>
 +    <string name="multi_window_move_tab_to_main">Sposta nella finestra principale</string>
++    <string name="multi_window_move_tab_to_other">Sposta scheda nell\'altra finestra</string>
++    <string name="multi_window_move_tab_to_window">Sposta scheda nella finestra %1$d</string>
++    <string name="multi_window_tab_moved">Scheda spostata nell\'altra finestra</string>
++    <string name="multi_window_clipboard_link">Link copiato negli appunti</string>
 +    <string name="multi_window_close_window">Chiudi finestra</string>
 +    <string name="multi_window_window_tabs_title">Schede finestra (%1$d)</string>
 +    <string name="multi_window_request_mobile_site">Passa al sito mobile</string>
@@ -2925,10 +3506,10 @@ index 00000000..f3027bf0
 +</resources>
 diff --git a/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
 new file mode 100644
-index 00000000..ea336b84
+index 00000000..70bc66ae
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/main/res/values/multi_window_strings.xml
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,25 @@
 +<?xml version="1.0" encoding="utf-8"?>
 +<!-- This Source Code Form is subject to the terms of the Mozilla Public
 +   - License, v. 2.0. If a copy of the MPL was not distributed with this
@@ -2937,6 +3518,10 @@ index 00000000..ea336b84
 +    <string name="multi_window_new_window">New window</string>
 +    <string name="multi_window_move_tab">Move to new window</string>
 +    <string name="multi_window_move_tab_to_main">Move to main window</string>
++    <string name="multi_window_move_tab_to_other">Move tab to other window</string>
++    <string name="multi_window_move_tab_to_window">Move tab to window %1$d</string>
++    <string name="multi_window_tab_moved">Tab moved to other window</string>
++    <string name="multi_window_clipboard_link">Link you copied</string>
 +    <string name="multi_window_close_window">Close window</string>
 +    <string name="multi_window_window_tabs_title">Window tabs (%1$d)</string>
 +    <string name="multi_window_request_mobile_site">Switch to mobile site</string>
@@ -2952,10 +3537,10 @@ index 00000000..ea336b84
 +</resources>
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
 new file mode 100644
-index 00000000..7ae9755a
+index 00000000..0a2fc681
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/patchfeatures/MultiWindowTest.kt
-@@ -0,0 +1,184 @@
+@@ -0,0 +1,258 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -3133,6 +3718,80 @@ index 00000000..7ae9755a
 +        assertFalse(isBookmarkableUrl("moz-extension://1234/popup.html"))
 +        assertFalse(isBookmarkableUrl("   "))
 +        assertFalse(isBookmarkableUrl(null))
++    }
++
++    @Test
++    fun `MultiWindowStateRegistry moveTargetWindows excludes current window and numbers from 2`() {
++        val registry = MultiWindowStateRegistry()
++        assertEquals(emptyList<MoveTabTargetWindow>(), registry.moveTargetWindows())
++
++        registry.openWindow("w1")
++        assertEquals(
++            listOf(MoveTabTargetWindow(windowId = "w1", displayNumber = 2)),
++            registry.moveTargetWindows(),
++        )
++        assertEquals(emptyList<MoveTabTargetWindow>(), registry.moveTargetWindows(excludedWindowId = "w1"))
++
++        registry.openWindow("w2")
++        assertEquals(
++            listOf(
++                MoveTabTargetWindow(windowId = "w1", displayNumber = 2),
++                MoveTabTargetWindow(windowId = "w2", displayNumber = 3),
++            ),
++            registry.moveTargetWindows(),
++        )
++        assertEquals(
++            listOf(MoveTabTargetWindow(windowId = "w2", displayNumber = 3)),
++            registry.moveTargetWindows(excludedWindowId = "w1"),
++        )
++        assertEquals(
++            listOf(MoveTabTargetWindow(windowId = "w1", displayNumber = 2)),
++            registry.moveTargetWindows(excludedWindowId = "w2"),
++        )
++    }
++
++    @Test
++    fun `resolveSecondaryAwesomeBarQuery waits for user edits before querying`() {
++        assertEquals(
++            "",
++            resolveSecondaryAwesomeBarQuery(
++                currentText = "   ",
++                initialDisplayUrl = "https://example.com",
++                hasModified = false,
++            ),
++        )
++        assertEquals(
++            "",
++            resolveSecondaryAwesomeBarQuery(
++                currentText = "https://example.com",
++                initialDisplayUrl = "https://example.com",
++                hasModified = false,
++            ),
++        )
++        assertEquals(
++            "https://example.com",
++            resolveSecondaryAwesomeBarQuery(
++                currentText = "https://example.com",
++                initialDisplayUrl = "https://example.com",
++                hasModified = true,
++            ),
++        )
++        assertEquals(
++            "firefox",
++            resolveSecondaryAwesomeBarQuery(
++                currentText = "firefox",
++                initialDisplayUrl = "https://example.com",
++                hasModified = true,
++            ),
++        )
++        assertEquals(
++            "yt",
++            resolveSecondaryAwesomeBarQuery(
++                currentText = "yt",
++                initialDisplayUrl = "",
++                hasModified = true,
++            ),
++        )
 +    }
 +
 +    @Test
