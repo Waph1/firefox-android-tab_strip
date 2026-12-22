@@ -45,8 +45,11 @@ scompare aprendo e chiudendo il telefono pieghevole, e con i siti che passano da
 **Come installarlo dal telefono**
 1. Scarica qui sotto il file \`$APK_NAME\`.
 2. Aprilo e consenti l'installazione di app da questa fonte se Android lo chiede.
-3. Se hai il Firefox del Play Store, va prima disinstallato (firma diversa): sincronizza prima i dati
-   con il tuo account Mozilla. Gli aggiornamenti successivi pubblicati qui si installano sopra questo.
+3. L'app usa il pacchetto dedicato \`org.mozilla.firefox.tabstrip\`, quindi può coesistere con il Firefox
+   del Play Store (non serve disinstallarlo). Gli aggiornamenti successivi pubblicati qui si installano sopra
+   questo.
+   - **Se aggiorni da una vecchia build del fork** (\`org.mozilla.firefox\`): sincronizza prima i dati con il
+     tuo account Mozilla, installa il nuovo APK a fianco e poi disinstalla la vecchia versione.
 4. Una volta al giorno Firefox controlla se qui c'è una versione nuova e propone di installarla: la prima
    volta Android chiede di consentire a Firefox di installare app.
 
