@@ -4,7 +4,7 @@
 #
 # Uso: build.sh <cartella-firefox> [nightly|debug|release]
 #
-#   release (predefinito)  build ottimizzata, id app org.mozilla.firefox (in conflitto con Firefox del Play Store)
+#   release (predefinito)  build ottimizzata, id app org.mozilla.firefox.tabstrip (convive con Firefox del Play Store)
 #   nightly                build ottimizzata, id app org.mozilla.fenix ("Firefox Nightly")
 #   debug                  build di debug, più lenta, id app org.mozilla.fenix.debug
 #

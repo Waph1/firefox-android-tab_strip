@@ -36,8 +36,14 @@ salvata nel repository **cifrata**; per cifrarla e decifrarla serve una password
 
 Dal giorno dopo (o subito: **Actions → Chrome-like tab strip → Run workflow → Run workflow**) compare la prima
 Release. Per installarla dal telefono: apri la Release, scarica il file `.apk`, aprilo e consenti l'installazione.
-Il Firefox del Play Store va prima disinstallato (ha una firma diversa): sincronizza prima i dati con il tuo account
-Mozilla. Gli aggiornamenti successivi si installano **dall'app stessa** (vedi «Aggiornamenti dall'app»).
+L'app usa il pacchetto dedicato `org.mozilla.firefox.tabstrip`, quindi **convive con il Firefox del Play Store**
+(non serve disinstallarlo). Gli aggiornamenti successivi si installano **dall'app stessa** (vedi «Aggiornamenti
+dall'app»).
+
+- **Migrazione una tantum dalle build precedenti del fork** (`org.mozilla.firefox`): sincronizza prima i dati con
+  il tuo account Mozilla, installa il nuovo APK a fianco e poi disinstalla la vecchia versione.
+- **Passkey e gestori di password (es. Bitwarden)**: alla prima creazione o utilizzo di una passkey, Bitwarden
+  chiederà una sola volta di autorizzare `org.mozilla.firefox.tabstrip` come browser/app privilegiata attendibile.
 
 Se una nuova versione di Firefox cambia il codice toccato da una patch, GitHub ti manda un'e-mail: la patch va
 aggiornata (vedi «Quando esce una nuova versione di Firefox»). Se è una patch obbligatoria la compilazione fallisce e
@@ -377,9 +383,9 @@ adb install -r ~/firefox/objdir-chrome-tabstrip/gradle/build/mobile/android/feni
 
 Varianti di `build.sh` (secondo argomento):
 
-- `release` (predefinita): si installa come **Firefox** (`org.mozilla.firefox`), identico a quello del Play Store
-  ma con la patch. Android non permette di installarlo sopra il Firefox del Play Store (firma diversa): prima
-  sincronizza i dati con il tuo account Mozilla (o esporta i segnalibri), poi disinstalla Firefox del Play Store.
+- `release` (predefinita): si installa come **Firefox** con il pacchetto dedicato `org.mozilla.firefox.tabstrip`,
+  quindi può convivere con il Firefox del Play Store senza conflitti (per chi aggiorna dalle vecchie build del
+  fork `org.mozilla.firefox`: sincronizza prima i dati, installa il nuovo APK a fianco e disinstalla il vecchio).
 - `nightly`: stesso codice stabile, ma si installa come app separata "Firefox Nightly" (`org.mozilla.fenix`),
   utile per provare la patch tenendo il Firefox del Play Store.
 - `debug`: più lenta, si installa come app separata (`org.mozilla.fenix.debug`), per sviluppo.
